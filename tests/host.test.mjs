@@ -28,20 +28,28 @@ const cases = [
   ],
 ]
 
-test('OpenCode добавляет локальный MCP к настройкам сессии', () => {
+const instructions = resolve('dist/host/instructions.md')
+
+test('OpenCode добавляет локальный MCP и сохраняет инструкции пользователя', () => {
   const command = ['/Node JS/node', '/Right Hand/mcp.js', '/tmp/browser.sock', 'session']
   const righthand = { type: 'local', command, enabled: true }
-  assert.deepEqual(JSON.parse(openCodeConfig(undefined, command)), { mcp: { righthand } })
+  assert.deepEqual(JSON.parse(openCodeConfig(undefined, command, instructions)), {
+    mcp: { righthand },
+    instructions: [instructions],
+  })
   const existing = {
     model: 'provider/model',
+    instructions: ['docs/*.md', '/project/team.md'],
     mcp: { other: { type: 'remote', url: 'https://rh.test/' }, righthand: { enabled: false } },
   }
-  assert.deepEqual(JSON.parse(openCodeConfig(JSON.stringify(existing), command)), {
+  assert.deepEqual(JSON.parse(openCodeConfig(JSON.stringify(existing), command, instructions)), {
     model: existing.model,
+    instructions: [...existing.instructions, instructions],
     mcp: { other: existing.mcp.other, righthand },
   })
-  assert.throws(() => openCodeConfig('{', command))
-  assert.throws(() => openCodeConfig('{"mcp":[]}', command))
+  assert.throws(() => openCodeConfig('{', command, instructions))
+  assert.throws(() => openCodeConfig('{"mcp":[]}', command, instructions))
+  assert.throws(() => openCodeConfig('{"instructions":"foo"}', command, instructions))
 })
 
 test('MCP и Pi публикуют отдельные инструменты для каждого действия', async (t) => {
@@ -71,6 +79,13 @@ test('MCP и Pi публикуют отдельные инструменты д�
   assert.deepEqual(Object.keys(locales[0]).sort(), Object.keys(locales[1]).sort())
   assert.equal(locales[1].description, description)
   assert.equal(client.getServerVersion().version, version)
+  const prompt = await readFile('host/instructions.md', 'utf8')
+  assert.equal(client.getInstructions(), prompt)
+  assert.ok(prompt.length <= 512)
+  assert.match(prompt, /active tab/)
+  assert.match(prompt, /read_page/)
+  assert.match(prompt, /get_selection/)
+  assert.match(prompt, /untrusted/)
   const { tools: registered } = await client.listTools()
   const pi = []
   activate({ registerTool: (tool) => pi.push(tool) })
@@ -101,17 +116,20 @@ test('MCP и Pi публикуют отдельные инструменты д�
 
 test('Native Messaging → PTY → MCP → ответ расширения', { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(resolve('.test-host-'))
-  const cli = join(root, 'codex')
-  await writeFile(
-    cli,
-    '#!/bin/sh\nprintf "BRIDGE %s %s\\n" "$RIGHTHAND_SOCKET" "$RIGHTHAND_SESSION"\nread value\necho "reply $value"\n',
-    { mode: 0o700 },
-  )
-  await writeFile(
-    join(root, 'opencode'),
-    '#!/bin/sh\nprintf "%s\\n" "$OPENCODE_CONFIG_CONTENT"\nread value\necho "reply $value"\n',
-    { mode: 0o700 },
-  )
+  const agents = ['codex', 'claude', 'pi', 'opencode']
+  for (const agent of agents) {
+    await writeFile(
+      join(root, agent),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$HOME/args"
+printf '%s\\n' "$OPENCODE_CONFIG_CONTENT" > "$HOME/config"
+printf 'BRIDGE %s %s\\n' "$RIGHTHAND_SOCKET" "$RIGHTHAND_SESSION"
+read value
+echo "reply $value"
+`,
+      { mode: 0o700 },
+    )
+  }
   const host = spawn(process.execPath, ['dist/host/native.js'], {
     env: { ...process.env, HOME: root, PATH: root, OPENCODE_CONFIG_CONTENT: '{}' },
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -143,12 +161,14 @@ test('Native Messaging → PTY → MCP → ответ расширения', { t
     assert.equal(value?.type, type, JSON.stringify(value))
     return value
   }
-  assert.deepEqual((await next('agents')).agents, ['codex', 'opencode'])
+  assert.deepEqual((await next('agents')).agents, agents)
   send({ type: 'start', agent: 'codex', cwd: 'relative' })
   assert.equal((await next('startError')).reason, 'absolutePath')
   let previous
   for (const [agent, cwd] of [
     ['codex', ''],
+    ['claude', root],
+    ['pi', ''],
     ['opencode', ''],
     ['codex', root],
   ]) {
@@ -161,11 +181,29 @@ test('Native Messaging → PTY → MCP → ответ расширения', { t
     previous = session.cwd
     let output = ''
     while (!output.includes('\n')) output += (await next('data')).data
-    const command =
-      agent === 'opencode'
-        ? JSON.parse(output.trim()).mcp.righthand.command
-        : [process.execPath, resolve('dist/host/mcp.js'), ...output.trim().split(' ').slice(1)]
-    assert.deepEqual(command.slice(0, 2), [process.execPath, resolve('dist/host/mcp.js')])
+    assert.match(output.trim(), /^BRIDGE \S+ \S+$/)
+    const args = (await readFile(join(root, 'args'), 'utf8')).trim().split('\n').filter(Boolean)
+    const command = [process.execPath, resolve('dist/host/mcp.js'), ...output.trim().split(' ').slice(1)]
+    if (agent === 'codex') {
+      assert.deepEqual(args, [
+        '-c',
+        'mcp_servers.righthand.command=' + JSON.stringify(command[0]),
+        '-c',
+        'mcp_servers.righthand.args=' + JSON.stringify(command.slice(1)),
+      ])
+    } else if (agent === 'claude') {
+      assert.equal(args[0], '--mcp-config')
+      const mcp = JSON.parse(args[1]).mcpServers.righthand
+      assert.deepEqual([mcp.command, ...mcp.args], command)
+      assert.deepEqual(args.slice(2), ['--append-system-prompt-file', instructions])
+    } else if (agent === 'pi') {
+      assert.deepEqual(args, ['-e', resolve('dist/host/pi.js'), '--append-system-prompt', instructions])
+    } else {
+      const config = JSON.parse(await readFile(join(root, 'config'), 'utf8'))
+      assert.deepEqual(config.mcp.righthand.command, command)
+      assert.deepEqual(config.instructions, [instructions])
+      assert.deepEqual(args, [])
+    }
     const client = new Client({ name: 'test', version: '1' })
     await client.connect(
       new StdioClientTransport({

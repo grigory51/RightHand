@@ -65,6 +65,7 @@ function start(agent: Agent, folder: string) {
   if (!folder) mkdirSync(cwd, { recursive: true, mode: 0o700 })
   if (!statSync(cwd).isDirectory()) return send({ type: 'startError', reason: 'directoryRequired' })
   const command = process.execPath
+  const instructions = join(import.meta.dirname, 'instructions.md')
   sessionId = randomUUID()
   const args = [join(import.meta.dirname, 'mcp.js'), socketPath, sessionId]
   const flags = {
@@ -74,8 +75,13 @@ function start(agent: Agent, folder: string) {
       '-c',
       'mcp_servers.righthand.args=' + JSON.stringify(args),
     ],
-    claude: ['--mcp-config', JSON.stringify({ mcpServers: { righthand: { command, args } } })],
-    pi: ['-e', join(import.meta.dirname, 'pi.js')],
+    claude: [
+      '--mcp-config',
+      JSON.stringify({ mcpServers: { righthand: { command, args } } }),
+      '--append-system-prompt-file',
+      instructions,
+    ],
+    pi: ['-e', join(import.meta.dirname, 'pi.js'), '--append-system-prompt', instructions],
     opencode: [],
   }
   const env: NodeJS.ProcessEnv = {
@@ -86,7 +92,11 @@ function start(agent: Agent, folder: string) {
     RIGHTHAND_SESSION: sessionId,
   }
   if (agent === 'opencode')
-    env.OPENCODE_CONFIG_CONTENT = openCodeConfig(env.OPENCODE_CONFIG_CONTENT, [command, ...args])
+    env.OPENCODE_CONFIG_CONTENT = openCodeConfig(
+      env.OPENCODE_CONFIG_CONTENT,
+      [command, ...args],
+      instructions,
+    )
   delete env.CLAUDECODE
   terminal = spawn(file, flags[agent], { name: env.TERM, cwd, env, cols: 80, rows: 24 })
   terminal.onData((data) => send({ type: 'data', data }))

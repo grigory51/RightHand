@@ -43,6 +43,7 @@ await build({
   target: 'node22',
   outdir: 'dist/host',
 })
+await copyFile('host/instructions.md', 'dist/host/instructions.md')
 
 await cp('extension/icons', 'dist/extension/icons', { recursive: true })
 for (const [locale, messages] of Object.entries({ en, ru })) {

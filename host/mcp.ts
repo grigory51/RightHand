@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import pkg from '../package.json' with { type: 'json' }
@@ -5,7 +6,7 @@ import { invoke, tools } from './tools.js'
 
 const server = new McpServer(
   { name: pkg.name, version: pkg.version },
-  { instructions: 'Use read_page for the active tab and get_selection for user-selected content.' },
+  { instructions: await readFile(new URL('./instructions.md', import.meta.url), 'utf8') },
 )
 for (const tool of tools) {
   const { name, description, inputSchema } = tool
