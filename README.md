@@ -1,36 +1,46 @@
 # RightHand
 
-Ваш привычный агент — справа в браузере
+**Your local coding agent, right in your browser.**
 
-[![Последний релиз](https://img.shields.io/github/v/release/grigory51/RightHand?label=release)](https://github.com/grigory51/RightHand/releases/latest)
-[![Сборка](https://github.com/grigory51/RightHand/actions/workflows/chrome-web-store.yml/badge.svg)](https://github.com/grigory51/RightHand/actions/workflows/chrome-web-store.yml)
-![macOS и Linux](https://img.shields.io/badge/macOS_%C2%B7_Linux-343b44)
-![Chrome и Яндекс Браузер](https://img.shields.io/badge/Chrome_%C2%B7_Яндекс_Браузер-24776c)
+[![Latest release](https://img.shields.io/github/v/release/grigory51/RightHand?label=release)](https://github.com/grigory51/RightHand/releases/latest)
+[![Build](https://github.com/grigory51/RightHand/actions/workflows/chrome-web-store.yml/badge.svg)](https://github.com/grigory51/RightHand/actions/workflows/chrome-web-store.yml)
+![macOS and Linux](https://img.shields.io/badge/macOS_%C2%B7_Linux-343b44)
+![Chrome and Yandex Browser](https://img.shields.io/badge/Chrome_%C2%B7_Yandex_Browser-24776c)
 
-Откройте **Codex, Claude Code, Pi или OpenCode** рядом с сайтом. Агент читает активную страницу, сравнивает выбранные фрагменты и переходит по ссылкам. При смене вкладки он переключается вместе с вами.
+RightHand launches **Codex, Claude Code, Pi or OpenCode** from your computer and opens the agent’s **native terminal UI (TUI)** in the browser’s side panel. You keep your login, settings, commands and shortcuts. No extra chat interface to learn.
 
-![Пример работы RightHand. Справа Codex объясняет ошибку из лога сборки слева.](docs/righthand.png)
+Ask about the page, compare selected passages or follow a link. When you switch tabs, your agent follows you.
 
-## Установка
+![Illustrative demo of Codex in the RightHand side panel explaining an error in the build log on the left](docs/righthand.png)
 
-Понадобятся Node.js 22.14+ с npm и хотя бы один авторизованный агент. Его команда (`codex`, `claude`, `pi` или `opencode`) должна быть доступна в `PATH` терминала.
+## Installation
 
-1. [Скачайте RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip) и распакуйте в постоянную папку.
-2. Откройте `chrome://extensions` или `browser://extensions`. Включите режим разработчика, нажмите **Загрузить распакованное расширение** и выберите папку с `manifest.json`. Скопируйте ID этой копии RightHand.
-3. Для локального хоста скачайте **Source code (zip)** из [того же релиза](https://github.com/grigory51/RightHand/releases). Распакуйте в другую постоянную папку и откройте терминал в каталоге с `package.json`.
-4. Выполните команды, заменив `<extension-id>` целиком, включая скобки, на скопированный ID.
+You'll need Node.js 22.14+ with npm and at least one authenticated CLI agent. Make sure its command (`codex`, `claude`, `pi` or `opencode`) is on your terminal's `PATH`.
+
+1. [Download RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip) and extract it to a permanent folder.
+2. Open `chrome://extensions` or `browser://extensions`. Enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`. Copy the ID of this RightHand installation.
+3. For the native host, download **Source code (zip)** from [the same release](https://github.com/grigory51/RightHand/releases/latest). Extract it to a separate permanent folder and open a terminal in the directory containing `package.json`.
+4. Run these commands, replacing `<extension-id>` (including the angle brackets) with the ID you copied.
 
 ```sh
 npm ci
 npm run setup -- <extension-id>
 ```
 
-Оставьте обе папки на месте. Браузер сам запустит хост.
+Keep both folders in place. The browser starts the host automatically.
 
-## Первый запрос
+## Try it
 
-Откройте сайт, нажмите RightHand, выберите агента и нажмите **Запустить**. Попробуйте спросить «О чём эта страница?» или выберите два фрагмента прицелом и попросите «Сравни их».
+Open a website, click RightHand, choose an agent and click **Start**. Ask “What’s this page about?” Or use the crosshair to select two passages, click **Done** and ask “How do these compare?”
 
-**Агент может передать содержимое страницы провайдеру модели.** Закрытие панели сохраняет сессию. Чтобы остановить агента, нажмите **Завершить сессию**.
+**Your agent may send page content to its model provider.** Closing the panel keeps the session running. Click **End session** to stop the agent.
 
-[Поддержка](https://github.com/grigory51/RightHand/issues) · [Конфиденциальность](store/privacy.md) · [Privacy policy](PRIVACY.md)
+## How it works
+
+Chrome Native Messaging connects the extension to a local host. The host starts your CLI in a pseudoterminal and streams input and output to the panel. You choose the working directory or leave it blank for a fresh workspace.
+
+RightHand’s **Model Context Protocol (MCP)** server gives Codex, Claude Code and OpenCode tools such as `read_page`, `get_selection` and `click`. Pi gets the same tools through a Pi extension. They work with your active tab, including sites where you’re signed in.
+
+On sites that support **WebMCP**, your agent can discover the site's tools with `list_webmcp_tools` and run them with `call_webmcp_tool`. By default, RightHand asks before each WebMCP call. You can change this setting independently of click confirmations.
+
+[Support](https://github.com/grigory51/RightHand/issues) · [Privacy policy](PRIVACY.md) · [Privacy policy (RU)](store/privacy.md)
