@@ -1,0 +1,94 @@
+name: Chrome Web Store
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag (leave empty for an artifact-only build)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build
+      - name: Verify the store package
+        shell: bash
+        run: |
+          version=$(jq -er .version package.json)
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::Release tag must match package.json (v$version)"
+            exit 1
+          fi
+          unzip -tq dist/RightHand.zip
+          unzip -p dist/RightHand.zip manifest.json | jq -e --arg version "$version" '
+            .manifest_version == 3 and .version == $version and (has("key") | not)'
+          unzip -Z1 dist/RightHand.zip | jq -Rse '
+            split("\n") - [""] |
+            (["manifest.json", "worker.js", "panel.html", "panel.js", "panel.css", "icons/128.png",
+              "_locales/ru/messages.json", "_locales/en/messages.json"] - . == []) and
+            all(test("^(manifest[.]json|worker[.]js|panel[.](html|js|css)|(fonts|icons|_locales)/.*)$"))'
+      - name: Package listing images and descriptions
+        run: git archive -o dist/RightHand-store-assets.zip HEAD extension/icons/128.png store/images store/listing.md store/listing.en.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/RightHand.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/RightHand-store-assets.zip
+          archive: false
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'release' || inputs.release_tag
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: RightHand*.zip
+          merge-multiple: true
+          skip-decompress: true
+      - name: Attach packages to the matching GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$BUILD_COMMIT"
+          existing=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for file in RightHand.zip RightHand-store-assets.zip; do
+            if grep -Fxq "$file" <<< "$existing"; then
+              echo "Keeping existing $file"
+            else
+              gh release upload "$RELEASE_TAG" "$file" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
