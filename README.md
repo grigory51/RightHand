@@ -15,19 +15,19 @@ Ask about the page, compare selected passages or follow a link. When you switch 
 
 ## Installation
 
-You'll need Node.js 22.14+ with npm and at least one authenticated CLI agent. Make sure its command (`codex`, `claude`, `pi` or `opencode`) is on your terminal's `PATH`.
+RightHand supports macOS and Linux (glibc) on x64 and ARM64. Make sure your agent (`codex`, `claude`, `pi` or `opencode`) is configured and on your terminal's `PATH`.
 
-1. [Download RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip) and extract it to a permanent folder.
-2. Open `chrome://extensions` or `browser://extensions`. Enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`. Copy the ID of this RightHand installation.
-3. For the native host, download **Source code (zip)** from [the same release](https://github.com/grigory51/RightHand/releases/latest). Extract it to a separate permanent folder and open a terminal in the directory containing `package.json`.
-4. Run these commands, replacing `<extension-id>` (including the angle brackets) with the ID you copied.
+1. Install RightHand from the **Chrome Web Store** when available, or [load the GitHub release](#install-from-github).
+2. Open RightHand. If prompted, copy the command from the panel and run it in the terminal where you use your agent.
+3. Return to the panel. RightHand checks the connection automatically. You can also click **Check connection**.
 
-```sh
-npm ci
-npm run setup -- <extension-id>
-```
+The command installs the local host and its own copy of Node.js in `~/.local/righthand/host`. It requires no source checkout, npm or sudo. The browser starts the host automatically.
 
-Keep both folders in place. The browser starts the host automatically.
+### Install from GitHub
+
+[Download RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip) and extract it to a permanent folder. Open `chrome://extensions` or `browser://extensions`, enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`. Continue with step 2 above.
+
+Keep the same folder when updating. Loading the extension from a different folder changes its ID. Run the new command from the panel to reconnect. Only the most recently registered ID can access the host in Chrome and Yandex Browser.
 
 ## Try it
 

@@ -1,9 +1,35 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+test('Установщик релиза требует все четыре архива и проверяет их по SHA-256', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'righthand-packages-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await mkdir(join(cwd, 'host'))
+  await mkdir(join(cwd, 'dist'))
+  for (const file of ['package.json', 'host/package.mjs', 'host/install.sh'])
+    await copyFile(file, join(cwd, file))
+  const { homepage, version } = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'))
+  const assemble = () =>
+    execFileSync(process.execPath, ['host/package.mjs', '--release'], { cwd, stdio: 'pipe' })
+  const checksums = []
+  for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']) {
+    const file = 'RightHand-host-' + platform + '.tar.gz'
+    if (platform === 'linux-x64') assert.throws(assemble, /ENOENT.*linux-x64/)
+    await writeFile(join(cwd, 'dist', file), platform)
+    checksums.push(createHash('sha256').update(platform).digest('hex') + '  ' + file)
+  }
+  assemble()
+  execFileSync('sh', ['-n', 'dist/install.sh'], { cwd })
+  const script = await readFile(join(cwd, 'dist/install.sh'), 'utf8')
+  assert.ok(script.includes(homepage + '/releases/download/v' + version))
+  assert.doesNotMatch(script, /file:\/\/|@RELEASE@|@PROTOCOL@|@SHA256@/)
+  for (const line of checksums) assert.ok(script.includes(line))
+})
 
 test('Релиз по команде синхронизирует пакет, lock-файл, main и аннотированный тег', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'righthand-release-'))

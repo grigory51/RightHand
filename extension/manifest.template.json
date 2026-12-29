@@ -3,7 +3,6 @@
   "name": "RightHand",
   "default_locale": "en",
   "description": "__MSG_description__",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuZ15EJaM3teRNbUL9/HobJFUOu6ICgkXyo1RDVeNSJYFfT2PQZHW4hkLZLAnzutIAUjBqYIQBozl4HOfRtNJKybeSWxWpaUAwiIKrAAtxdHvfsOQp+/62K9L3oRU+2FMu992r59YMmwOzagI1LKNhMHqDp3dHRxh3AfiQZ6QzIAQIuxMFlDviFN5WdFctHD5C4h1CM2XVoxMhcDUiEm2HtHPqtM8owPuYXeVLCVzzVKMK+uR3aLgBOFutuMpxEeRJ6JMwsTg4xlg+0gvkzNX55HsYn1kfJ6fUDi3ui+EGJl2Xi+0b2+jLEEZdDETDcXuNsiS59dW/beogM9keNx7xwIDAQAB",
   "permissions": [
     "nativeMessaging",
     "sidePanel",

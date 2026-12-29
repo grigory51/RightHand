@@ -27,6 +27,7 @@ export type UI =
   | { type: 'settings'; change: SettingsChange }
 export type View =
   | Server
+  | { type: 'hostDisconnected'; reason: string }
   | { type: 'replay'; data: string }
   | {
       type: 'view'
@@ -53,6 +54,8 @@ interface Browser {
     getUILanguage(): string
   }
   runtime: {
+    id: string
+    getManifest(): { version: string; homepage_url: string }
     connect(options: { name: string }): Port<View, UI>
     connectNative(name: string): Port<Server, Client>
     onConnect: Event<[Port<UI, View>]>

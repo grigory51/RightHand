@@ -1,10 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Alert,
   Button,
   Card,
-  ClipboardButton,
   Label,
   Link,
   Flex,
@@ -34,6 +33,8 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { browser as chrome, type Settings, type UI, type View } from './api.js'
 import { setBrowserLanguage, t } from './i18n.js'
+import { HostSetup } from './components/HostSetup/HostSetup.js'
+import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
 import { agents as catalog, agentNames, type Agent } from '../protocol.js'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
@@ -81,12 +82,18 @@ function Panel() {
   const [starting, setStarting] = useState(false)
   const [installCheck, setInstallCheck] = useState<'pending' | 'done'>()
   const [disconnected, setDisconnected] = useState(false)
+  const [hostFailure, setHostFailure] = useState<{
+    reason: string
+    checking: boolean
+    checkedAt?: string
+  }>()
   const [saving, setSaving] = useState<keyof typeof settingsLabels | keyof Settings['confirmations']>()
   const terminalHost = useRef<HTMLElement>(null)
   const terminal = useRef<Terminal | null>(null)
   const permission = view?.permission
 
   useLayoutEffect(() => {
+    if (disconnected) return
     const port = chrome.runtime.connect({ name: 'panel' })
     connection.current = port
     const host = terminalHost.current!
@@ -109,14 +116,28 @@ function Panel() {
           if (message.permission) setDialog(undefined)
           break
         case 'agents':
+          setHostFailure(undefined)
           setAgents(message.agents)
           setInstallCheck((state) => (state === 'pending' ? 'done' : undefined))
           setAgent((old) => old ?? message.agents[0] ?? agentNames[0])
           setNotice(undefined)
           break
+        case 'hostDisconnected':
+          if (terminal.current) stop()
+          setStarting(false)
+          setInstallCheck(undefined)
+          setAgents(undefined)
+          setNotice(undefined)
+          setHostFailure((prev) => ({
+            reason: message.reason,
+            checking: false,
+            checkedAt: prev?.checking ? new Date().toLocaleTimeString(lang) : prev?.checkedAt,
+          }))
+          break
         case 'error':
           setStarting(false)
           setInstallCheck(undefined)
+          setHostFailure((prev) => prev?.checking ? { ...prev, checking: false } : prev)
           setSaving(undefined)
           setNotice({ text: message.error, error: true })
           break
@@ -168,12 +189,14 @@ function Panel() {
       }
     })
     port.onDisconnect.addListener(() => {
+      if (port !== connection.current) return
       stop()
+      setHostFailure((prev) => prev && { ...prev, checking: false })
       setView(undefined)
       setAgents([])
       connection.current = null
       setDisconnected(true)
-      setNotice({ text: t('disconnected'), error: true })
+      setNotice(undefined)
     })
     return () => {
       observer?.disconnect()
@@ -181,6 +204,17 @@ function Panel() {
       connection.current = null
       port.disconnect()
     }
+  }, [disconnected])
+
+  const retryHost = useCallback((manual: boolean) => {
+    if (!chrome.runtime.id) {
+      location.reload()
+      return
+    }
+    if (manual) setHostFailure((prev) => prev && { ...prev, checking: true })
+    // Chrome can stop the service worker while the user is in the terminal.
+    if (connection.current) connection.current.postMessage({ type: 'retry' })
+    else setDisconnected(false)
   }, [])
 
   useLayoutEffect(() => {
@@ -203,7 +237,7 @@ function Panel() {
     if (permission) send({ type: 'deny', id: permission.id })
     else setDialog(undefined)
   }
-  const problem = view?.toolError || notice?.text
+  const problem = disconnected && !hostFailure ? t('disconnected') : view?.toolError || notice?.text
   return (
     <Flex className="panel" direction="column">
       <Flex className="toolbar" gap="spacing-1" alignItems="center">
@@ -278,18 +312,20 @@ function Panel() {
       )}
       {problem && (
         <div className="notice" role="status">
-          <Alert theme={view?.toolError || notice?.error ? 'danger' : 'info'} message={problem} />
+          <Alert theme={disconnected || view?.toolError || notice?.error ? 'danger' : 'info'} message={problem} />
         </div>
       )}
       {!session && (
         <Flex className="launch" direction="column" gap="spacing-5">
-          {!agents && !notice && (
+          {!agents && !notice && !hostFailure && (
             <Flex alignSelf="center" alignItems="center" gap="spacing-2" role="status">
               <Spin size="s" />
               {t('connecting')}
             </Flex>
           )}
-          {agents && agent && !disconnected && !(notice?.error && !agents.length) ? (
+          {hostFailure ? (
+            <HostSetup {...hostFailure} onRetry={retryHost} />
+          ) : agents && agent && !disconnected && !(notice?.error && !agents.length) ? (
             <form
               onSubmit={(event) => {
                 event.preventDefault()
@@ -340,26 +376,7 @@ function Panel() {
                       </Link>
                     </Flex>
                     <Text variant="body-2">{t('runInTerminal')}</Text>
-                    <Card type="container" view="filled">
-                      <Flex direction="column" padding="spacing-3" gap="spacing-2">
-                        <Flex alignItems="center" justifyContent="space-between">
-                          <Flex alignItems="center" gap="spacing-1">
-                            <Icon data={TerminalIcon} size={16} />
-                            <Text color="secondary">{t('terminal')}</Text>
-                          </Flex>
-                          <ClipboardButton
-                            key={agent}
-                            type="button"
-                            view="normal"
-                            text={catalog[agent].install}
-                            tooltipInitialText={t('copyCommand')}
-                          >
-                            {t('copy')}
-                          </ClipboardButton>
-                        </Flex>
-                        <code className="install-command">{catalog[agent].install}</code>
-                      </Flex>
-                    </Card>
+                    <InstallCommand command={catalog[agent].install} />
                     {installCheck === 'done' ? (
                       <Alert theme="warning" message={t('stillMissing', { command: agent })} />
                     ) : (
@@ -423,7 +440,7 @@ function Panel() {
               </Flex>
             </form>
           ) : (
-            notice && (
+            (notice || disconnected) && (
               <Button
                 id="retry"
                 size="l"

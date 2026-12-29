@@ -40,12 +40,6 @@ body.popup {
 .launch-fields {
   gap: var(--g-spacing-5);
 }
-.install-command {
-  font-family: var(--g-font-family-monospace);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  user-select: all;
-}
 .notice {
   padding: var(--g-spacing-3);
   overflow-wrap: anywhere;

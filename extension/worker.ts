@@ -213,14 +213,45 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
 }
 function connect() {
   if (host) return
-  const port = chrome.runtime.connectNative('dev.righthand.host')
+  let port: Port<Server, Client>
+  try {
+    port = chrome.runtime.connectNative('dev.righthand.host')
+  } catch (reason) {
+    broadcast({ type: 'hostDisconnected', reason: String(reason) })
+    return
+  }
   host = port
+  const timeout = setTimeout(() => {
+    if (host !== port) return
+    disconnected(t('hostTimeout'))
+    port.disconnect()
+  }, 10000)
+  function disconnected(reason?: string) {
+    clearTimeout(timeout)
+    if (host !== port) return
+    host = undefined
+    if (agents || session) {
+      agents = undefined
+      session = undefined
+      toolError = ''
+      cancelPicker()
+      context = []
+      broadcast(view())
+      history = ''
+      decide?.(false)
+      void devtools.revoke()
+    }
+    broadcast({ type: 'hostDisconnected', reason: reason || t('connectionLost') })
+  }
+  port.onDisconnect.addListener(() => disconnected(chrome.runtime.lastError?.message))
   port.onMessage.addListener((message) => {
+    if (host !== port) return
     switch (message.type) {
       case 'startError':
         error(t(message.reason))
         return
       case 'agents':
+        clearTimeout(timeout)
         agents = message
         break
       case 'started':
@@ -255,22 +286,6 @@ function connect() {
         return
     }
     broadcast(message)
-  })
-  port.onDisconnect.addListener(() => {
-    const reason = chrome.runtime.lastError?.message
-    if (host !== port) return
-    host = undefined
-    agents = undefined
-    session = undefined
-    cancelPicker()
-    context = []
-    broadcast(view())
-    history = ''
-    decide?.(false)
-    void devtools.revoke()
-    broadcast({ type: 'agents', agents: [] })
-    broadcast({ type: 'exit', code: -1 })
-    error((reason ?? t('connectionLost')) + '. ' + t('setupHost'))
   })
 }
 async function configure() {
@@ -324,7 +339,7 @@ async function handle(message: UI) {
         })
       return
     case 'retry':
-      if (!session) {
+      if (!session && (!host || agents)) {
         host?.disconnect()
         host = undefined
         agents = undefined

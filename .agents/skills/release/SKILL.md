@@ -44,6 +44,6 @@ gh release view "$VERSION" --json isDraft,assets,url \
 
 ## 5. Проверь файлы и сообщи результат
 
-Скачай `RightHand.zip` из релиза во временную папку. Проверь `unzip -tq`, наличие `manifest.json` в корне, версию `${VERSION#v}` без поля `key`. Убедись, что в **Source code (zip)** того же тега есть `package.json`, `package-lock.json`, `install.mjs`, `host/native.ts` и `host/instructions.md`. У дистрибутива расширения один отдельный ZIP. Материалы издателя остаются локально.
+Скачай `RightHand.zip`, `install.sh` и четыре архива `RightHand-host-{darwin,linux}-{arm64,x64}.tar.gz` из релиза во временную папку. Проверь `unzip -tq`, наличие `manifest.json` в корне, версию `${VERSION#v}` без поля `key` и отсутствие локального пути установщика в `panel.js`. Убедись, что `sh -n install.sh` проходит, в скрипте указан URL этого тега, а SHA-256 всех четырёх архивов совпадают со значениями в скрипте. В каждом архиве нужны Node.js, модуль PTY, `register.mjs`, `native.js`, `mcp.js`, `pi.js` и `instructions.md`. Материалы издателя остаются локально.
 
-Если доступен `terminal-notifier`, выполни `terminal-notifier -title RightHand -message "$VERSION опубликован"`. На macOS без него подойдёт `osascript -e "display notification \"$VERSION опубликован\" with title \"RightHand\""`. Иначе достаточно сообщения в чате. Дай ссылку на релиз и прямые ссылки на расширение и исходники хоста.
+Если доступен `terminal-notifier`, выполни `terminal-notifier -title RightHand -message "$VERSION опубликован"`. На macOS без него подойдёт `osascript -e "display notification \"$VERSION опубликован\" with title \"RightHand\""`. Иначе достаточно сообщения в чате. Дай ссылку на релиз и прямую ссылку на расширение. Первичная установка хоста выполняется командой из панели.

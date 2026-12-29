@@ -28,6 +28,8 @@ RightHand asks before clicks and WebMCP calls by default. You can turn these pro
 
 ## Who receives the data
 
+When you run the installation command, your computer downloads the installer and the host archive for your platform from GitHub Releases. The extension ID stays on your computer. The installer saves your terminal's `PATH` in the host launcher and registers only this extension ID in Chrome and Yandex Browser.
+
 The extension communicates with the local host through Chrome Native Messaging. The agent's browser tools use a local Unix socket with a session identifier. RightHand does not operate a server for collecting your prompts or analytics.
 
 Your chosen agent may send data to a model provider or other connected services. Websites receive requests when you or the agent interact with them. Which services receive data, how they use it and how long they keep it depend on your configuration and their policies. Review those policies before using RightHand with confidential information.
@@ -36,7 +38,7 @@ Your chosen agent may send data to a model provider or other connected services.
 
 - The extension keeps up to 200,000 characters of terminal output in memory so you can reopen the panel. End the session to stop the agent and clear this buffer.
 - You can remove individual selections from the panel. Changing the active tab or its URL clears selections and revokes DevTools access. The extension keeps up to 100 console entries and 100 network entries in memory and clears them when the debugger disconnects.
-- You can change saved settings in the panel or remove the extension to clear its browser storage. Removing the extension does not uninstall the local host, remove its registration files or erase workspaces.
+- You can change saved settings in the panel or remove the extension to clear its browser storage. The host in `~/.local/righthand/host`, its Native Messaging registration files and your workspaces remain on your computer after you remove the extension.
 - New workspaces under `~/.local/righthand/workspace/<id>` remain on disk until you remove them. Check for files you need before deleting a workspace. Changes to a directory you chose also persist.
 - Clearing local data does not delete copies already sent to an agent, provider or website. For access, correction or deletion of records held by those services, use their controls or contact them directly.
 

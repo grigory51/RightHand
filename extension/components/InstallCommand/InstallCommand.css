@@ -1,0 +1,6 @@
+.install-command {
+  font-family: var(--g-font-family-monospace);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

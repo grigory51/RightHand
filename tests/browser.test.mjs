@@ -1,7 +1,81 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
+
+test('Первое подключение, отказ для чужого ID и восстановление через команду панели', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'righthand-browser-'))
+  const dir = resolve('dist/extension')
+  const profile = join(home, process.platform === 'darwin'
+    ? 'Library/Application Support/Google/Chrome'
+    : '.config/google-chrome')
+  const ctx = await chromium.launchPersistentContext(profile, {
+    env: { ...process.env, HOME: home },
+    locale: 'en-US',
+    headless: true,
+    channel: 'chromium',
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
+  })
+  t.after(async () => {
+    await ctx.close()
+    await rm(home, { recursive: true, force: true })
+  })
+  const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
+  const id = new URL(worker.url()).hostname
+  const panel = await ctx.newPage()
+  panel.setDefaultTimeout(6000)
+  await panel.setViewportSize({ width: 340, height: 620 })
+  await panel.goto('chrome-extension://' + id + '/panel.html', { waitUntil: 'domcontentloaded' })
+  await panel.getByText('Connect your computer').waitFor()
+  assert.equal(await panel.locator('#agent').count(), 0)
+  assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth), 340)
+  await panel.locator('#retry').click()
+  await panel.getByRole('status').filter({ hasText: 'Host not found' }).waitFor()
+  const cdp = await ctx.newCDPSession(panel)
+  await cdp.send('ServiceWorker.enable')
+  await cdp.send('ServiceWorker.stopAllWorkers')
+  await panel.locator('#settings:disabled').waitFor()
+  assert.equal(await panel.getByText('Lost connection to the extension').count(), 0)
+  assert.ok(await panel.locator('.install-command').isVisible())
+  const manifests = join(profile, 'NativeMessagingHosts')
+  await mkdir(manifests, { recursive: true })
+  await writeFile(join(manifests, 'dev.righthand.host.json'), JSON.stringify({
+    name: 'dev.righthand.host',
+    description: 'Wrong ID',
+    type: 'stdio',
+    path: '/usr/bin/false',
+    allowed_origins: ['chrome-extension://' + 'a'.repeat(32) + '/'],
+  }))
+  await panel.locator('#retry').click()
+  await panel.getByText(/different copy of RightHand/).waitFor()
+  await panel.getByRole('status').filter({ hasText: 'Access denied' }).waitFor()
+  assert.match(await panel.locator('details').textContent(), /forbidden/)
+  await panel.evaluate(() => {
+    navigator.clipboard.writeText = async (value) => { window.copiedCommand = value }
+  })
+  await panel.getByRole('button', { name: 'Copy command' }).click()
+  const command = await panel.evaluate(() => window.copiedCommand)
+  const url = pathToFileURL(resolve('dist/install.sh')).href.replaceAll("'", '%27')
+  assert.equal(command, "curl -fsSL --proto '=file' '" + url + "' | sh -s -- " + id)
+  assert.equal(command, await panel.locator('code').textContent())
+  const other = await ctx.newPage()
+  await other.bringToFront()
+  await writeFile(join(home, 'codex'), '#!/bin/sh\necho RightHand-test-CLI\nread value\n', { mode: 0o700 })
+  const shell = process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh'
+  execFileSync(shell, ['-f', '-c', command], {
+    cwd: home,
+    env: { HOME: home, PATH: home + ':/usr/bin:/bin' },
+    stdio: 'pipe',
+  })
+  await panel.bringToFront()
+  await panel.locator('#start').click()
+  await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-test-CLI' }).waitFor()
+})
 
 for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
   test('Панель, разрешения, навигация и возврат в терминал — ' + locale, async (t) => {
@@ -53,7 +127,7 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
         },
       })
     })
-    await panel.goto('chrome-extension://' + id + '/panel.html')
+    await panel.goto('chrome-extension://' + id + '/panel.html', { waitUntil: 'domcontentloaded' })
     await tab.bringToFront()
     panel.setDefaultTimeout(6000)
     await panel.setViewportSize({ width: 340, height: 650 })
@@ -213,7 +287,7 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     const res = await click
     await tab.waitForURL('**/two', { timeout: 3000 })
     const after = await tool('read')
-    await panel.reload()
+    await panel.reload({ waitUntil: 'domcontentloaded' })
     await panel.locator('.xterm').waitFor()
     assert.equal(JSON.parse(before.text).controls[0].selector, '#open')
     assert.ok(denied.error)

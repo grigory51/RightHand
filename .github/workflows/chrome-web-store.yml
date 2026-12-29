@@ -39,6 +39,11 @@ jobs:
           unzip -tq dist/RightHand.zip
           unzip -p dist/RightHand.zip manifest.json | jq -e --arg version "$version" '
             .manifest_version == 3 and .version == $version and (has("key") | not)'
+          unzip -p dist/RightHand.zip panel.js > "$RUNNER_TEMP/panel.js"
+          if grep -Fq 'file:///' "$RUNNER_TEMP/panel.js"; then
+            echo "::error::Local installer URL in the store package"
+            exit 1
+          fi
           unzip -Z1 dist/RightHand.zip | jq -Rse '
             split("\n") - [""] |
             (["manifest.json", "worker.js", "panel.html", "panel.js", "panel.css", "icons/128.png",
@@ -50,19 +55,54 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - if: runner.os == 'Linux'
+        run: npm rebuild node-pty
+      - run: npm run setup
+      - run: node --test tests/host.test.mjs tests/installer.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/RightHand-host-*.tar.gz
+          archive: false
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, host]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: RightHand.zip
+          path: dist
+          pattern: RightHand*
+          merge-multiple: true
           skip-decompress: true
-      - name: Publish the verified extension
+      - run: node host/package.mjs --release && sh -n dist/install.sh
+      - name: Publish the verified extension and host
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -71,17 +111,17 @@ jobs:
           tag="$GITHUB_REF_NAME"
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$BUILD_COMMIT"
           if release=$(gh release view "$tag" --json isDraft,assets); then
-            if ! jq -e '.isDraft == false and any(.assets[]; .name == "RightHand.zip" and .state == "uploaded")' <<< "$release"; then
+            if ! jq -e --args '.isDraft == false and ($ARGS.positional - [.assets[] | select(.state == "uploaded").name] == [])' RightHand.zip install.sh RightHand-host-*.tar.gz <<< "$release"; then
               echo "::error::Existing release for $tag is incomplete. Check the draft and assets."
               exit 1
             fi
-            echo "Keeping existing RightHand.zip for $tag"
+            echo "Keeping existing files for $tag"
             exit 0
           fi
           url="$GITHUB_SERVER_URL/$GH_REPO"
           cat > notes.md <<EOF
-          [Download the extension]($url/releases/download/$tag/RightHand.zip) · [Download the native host source]($url/archive/refs/tags/$tag.zip)
+          [Download the extension]($url/releases/download/$tag/RightHand.zip) · [Installation guide]($url/blob/$tag/README.md#installation)
 
-          Use your local coding agent's own terminal UI in the browser. Download both archives and follow the [installation guide]($url/blob/$tag/README.md#installation).
+          Open RightHand and run the command in the panel once to install the local host. The installer selects the right archive for your computer.
           EOF
-          gh release create "$tag" RightHand.zip --verify-tag --title "RightHand ${tag#v}" --notes-file notes.md
+          gh release create "$tag" RightHand.zip install.sh RightHand-host-*.tar.gz --verify-tag --title "RightHand ${tag#v}" --notes-file notes.md

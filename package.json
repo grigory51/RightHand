@@ -7,10 +7,12 @@
     "node": ">=22.14"
   },
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node build.mjs && node host/build.mjs",
     "check": "tsc --noEmit",
-    "test": "npm run build && node --test tests/*.test.mjs",
-    "setup": "node build.mjs --local && node install.mjs"
+    "test": "node build.mjs && npm run setup && node --test tests/*.test.mjs",
+    "build:host": "node host/build.mjs && node host/package.mjs",
+    "setup": "node build.mjs --local && npm run build:host",
+    "setup:host": "npm run build:host && sh dist/install.sh --update"
   },
   "dependencies": {
     "node-pty": "1.1.0",
