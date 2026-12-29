@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.test-host-*/
+.DS_Store
+.playwright-mcp/
+GOAL.md
+.env
+.env.*

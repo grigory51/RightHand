@@ -1,0 +1,101 @@
+body {
+  margin: 0;
+}
+body.popup {
+  width: 430px;
+  height: 560px;
+}
+.panel {
+  height: 100dvh;
+  overflow: auto;
+}
+.popup .panel {
+  height: 560px;
+}
+.toolbar,
+.selection {
+  padding: var(--g-spacing-2) var(--g-spacing-3);
+}
+.toolbar > svg {
+  color: var(--g-color-text-secondary);
+}
+.toolbar > img {
+  flex: none;
+  object-fit: contain;
+}
+.tab-title {
+  min-width: 0;
+  flex: 1;
+  margin-inline: var(--g-spacing-1);
+  overflow-wrap: anywhere;
+}
+.launch {
+  width: 100%;
+  max-width: 32rem;
+  margin: auto;
+  flex-shrink: 0;
+  padding: var(--g-spacing-6) var(--g-spacing-5);
+  box-sizing: border-box;
+}
+.launch-fields {
+  gap: var(--g-spacing-5);
+}
+.install-command {
+  font-family: var(--g-font-family-monospace);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.notice {
+  padding: var(--g-spacing-3);
+  overflow-wrap: anywhere;
+}
+.folder-icon {
+  display: flex;
+  padding-inline: var(--g-spacing-2) var(--g-spacing-1);
+  color: var(--g-color-text-secondary);
+}
+.panel-modal {
+  --g-modal-margin: var(--g-spacing-4);
+}
+.modal-body {
+  box-sizing: border-box;
+  width: min(24rem, calc(100vw - var(--g-spacing-8)));
+  padding: var(--g-spacing-5);
+  overflow-wrap: anywhere;
+}
+#request {
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.terminal {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  background: var(--g-color-base-background);
+  color: var(--g-color-text-primary);
+}
+.terminal .xterm-viewport {
+  background-color: var(--g-color-base-background);
+}
+
+.attachments {
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: var(--g-spacing-1) var(--g-spacing-3) var(--g-spacing-2);
+  scrollbar-width: thin;
+}
+.attachment {
+  flex: none;
+  max-width: min(16rem, 80%);
+}
+@media (max-height: 450px) {
+  .launch {
+    padding-block: var(--g-spacing-2);
+  }
+  .launch-fields {
+    gap: var(--g-spacing-3);
+  }
+}

@@ -1,0 +1,107 @@
+import type { Client, Server } from '../protocol.js'
+export type Tab = {
+  id: number
+  windowId: number
+  active: boolean
+  url?: string
+  title?: string
+  favIconUrl?: string
+  incognito: boolean
+}
+export type Settings = {
+  tabs: boolean
+  screenshots: boolean
+  popup: boolean
+  confirmations: { click: boolean; web_call: boolean }
+}
+export type SettingsChange = Partial<Omit<Settings, 'confirmations'>> & {
+  confirmations?: Partial<Settings['confirmations']>
+}
+export type Attachment = { label: string; selector?: string; tag?: string }
+export type UI =
+  | Client
+  | { type: 'pick' | 'retry' }
+  | { type: 'finishPick'; save: boolean }
+  | { type: 'clear'; index?: number }
+  | { type: 'deny' | 'allow'; id: string }
+  | { type: 'settings'; change: SettingsChange }
+export type View =
+  | Server
+  | { type: 'replay'; data: string }
+  | {
+      type: 'view'
+      settings: Settings
+      title: string
+      favIconUrl?: string
+      context: Attachment[]
+      picking: boolean
+      permission?: { id: string; text: string }
+      toolError: string
+    }
+type Event<T extends unknown[]> = { addListener(fn: (...args: T) => void): void }
+export type Port<In, Out> = {
+  name: string
+  sender?: { url?: string }
+  postMessage(m: Out): void
+  onMessage: Event<[In]>
+  onDisconnect: Event<[]>
+  disconnect(): void
+}
+type Debuggee = { tabId: number }
+interface Browser {
+  i18n: {
+    getUILanguage(): string
+  }
+  runtime: {
+    connect(options: { name: string }): Port<View, UI>
+    connectNative(name: string): Port<Server, Client>
+    onConnect: Event<[Port<UI, View>]>
+    onInstalled: Event<[]>
+    getURL(path: string): string
+    lastError?: { message: string }
+  }
+  sidePanel?: {
+    open(options: { windowId: number }): Promise<void>
+    setPanelBehavior(options: { openPanelOnActionClick: boolean }): Promise<void>
+  }
+  action: { setPopup(options: { popup: string }): Promise<void> }
+  contextMenus: {
+    create(options: object): void
+    onClicked: Event<[{ menuItemId: string; selectionText?: string }, Tab]>
+  }
+  storage: {
+    local: { get(settings: Settings): Promise<Settings>; set(settings: Settings): Promise<void> }
+  }
+  windows: { onFocusChanged: Event<[number]> }
+  tabs: {
+    get(id: number): Promise<Tab>
+    query(options: object): Promise<Tab[]>
+    update(id: number, options: object): Promise<Tab>
+    captureVisibleTab(windowId: number, options: object): Promise<string>
+    onActivated: Event<[{ tabId: number; windowId: number }]>
+    onUpdated: Event<
+      [number, { url?: string; title?: string; favIconUrl?: string; status?: string }, Tab]
+    >
+    onRemoved: Event<[number]>
+  }
+  scripting: {
+    executeScript<T, A extends unknown[]>(options: {
+      target: Debuggee
+      func: (...args: A) => T
+      args: A
+      world?: 'MAIN' | 'ISOLATED'
+    }): Promise<{ result: Awaited<T> }[]>
+  }
+  debugger: {
+    attach(target: Debuggee, version: string): Promise<void>
+    detach(target: Debuggee): Promise<void>
+    sendCommand(target: Debuggee, method: string, params?: object): Promise<unknown>
+    onEvent: Event<[Debuggee, string, Record<string, unknown>]>
+    onDetach: Event<[Debuggee]>
+  }
+  alarms: {
+    create(name: string, options: { when: number }): Promise<void>
+    onAlarm: Event<[{ name: string }]>
+  }
+}
+export const browser = (globalThis as unknown as { chrome: Browser }).chrome

@@ -1,0 +1,47 @@
+# RightHand privacy policy
+
+[Русская версия](store/privacy.md)
+
+Published by RightHand · Last updated December 30, 2026
+
+RightHand connects your browser to a command-line agent running on your computer. **The agent can read the active page and send its contents, your prompts and tool results to a model provider.** This includes pages where you are signed in. Switching tabs or windows changes which page the agent can access next. Closing the panel leaves the agent running.
+
+## What RightHand processes and why
+
+- **Terminal.** The local host checks your PATH for supported agents, starts the agent you choose in the selected or newly created working directory, and relays terminal input and output. The agent inherits the host environment and may use existing credentials, files and integrations.
+- **Active tab.** To display the page and direct tool calls, the extension tracks tab and window changes and reads the tab ID, title, URL and icon address. The browser may request the icon from the server specified by the site. The panel omits the Referer header for this request. If you enable access to other tabs, the agent can list the titles and IDs of regular HTTP(S) tabs in the same window and switch between them.
+- **Page content.** On request, the page reader returns the title, address without the query string or fragment, visible text, element labels and CSS selectors. The agent can retrieve text snippets and elements you select. If screenshots are enabled, it can also capture the visible part of the active tab. These results may contain private messages, account information or other sensitive material.
+- **Actions.** The extension receives URLs to open, selectors to click and requests to use tools offered by the site. A WebMCP call sends arguments to the site and returns the result to the agent. Navigation and actions can change site data using your signed-in session.
+- **DevTools.** With your approval, the extension processes console messages and network events. The network log records HTTP status codes, origins and paths. The agent can also run JavaScript on the page, read additional data available to the page and change its state. This access covers the entire approved interval without a separate prompt for each expression.
+
+## Browser permissions and controls
+
+| Permission | Purpose and controls |
+|---|---|
+| `sidePanel`, `nativeMessaging` | Display the terminal and communicate with the separately installed local host. The installer registers the extension ID allowed to connect. |
+| `scripting`, `contextMenus` | Read pages, select elements, click, access WebMCP and attach highlighted text through the context menu. |
+| `<all_urls>` | Allow the extension to work across sites and capture the visible tab. RightHand targets regular HTTP(S) pages outside incognito mode. Screenshots and access to other tabs are off by default. |
+| `debugger`, `alarms` | Enable DevTools for the current tab for up to 15 minutes after approval and schedule disconnection. |
+| `storage` | Save popup, screenshot, tab access and confirmation settings locally in your browser profile. |
+
+RightHand asks before clicks and WebMCP calls by default. You can turn these prompts off independently in settings. Navigation to an HTTP(S) address does not require a separate RightHand prompt. These controls apply to RightHand tools. The agent's other tools and access to your computer have their own permissions.
+
+## Who receives the data
+
+The extension communicates with the local host through Chrome Native Messaging. The agent's browser tools use a local Unix socket with a session identifier. RightHand does not operate a server for collecting your prompts or analytics.
+
+Your chosen agent may send data to a model provider or other connected services. Websites receive requests when you or the agent interact with them. Which services receive data, how they use it and how long they keep it depend on your configuration and their policies. Review those policies before using RightHand with confidential information.
+
+## Retention and your choices
+
+- The extension keeps up to 200,000 characters of terminal output in memory so you can reopen the panel. End the session to stop the agent and clear this buffer.
+- You can remove individual selections from the panel. Changing the active tab or its URL clears selections and revokes DevTools access. The extension keeps up to 100 console entries and 100 network entries in memory and clears them when the debugger disconnects.
+- You can change saved settings in the panel or remove the extension to clear its browser storage. Removing the extension does not uninstall the local host, remove its registration files or erase workspaces.
+- New workspaces under `~/.local/righthand/workspace/<id>` remain on disk until you remove them. Check for files you need before deleting a workspace. Changes to a directory you chose also persist.
+- Clearing local data does not delete copies already sent to an agent, provider or website. For access, correction or deletion of records held by those services, use their controls or contact them directly.
+
+## Limited Use and contact
+
+RightHand uses browser data to let your chosen agent work with the browser. RightHand does not sell user data or use it for advertising. RightHand's use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the [Limited Use requirements](https://developer.chrome.com/docs/webstore/program-policies/limited-use).
+
+For privacy questions or requests about your data, contact RightHand through [GitHub Issues](https://github.com/grigory51/RightHand/issues). **Issues are public. Do not post personal data, secrets, credentials, private URLs, screenshots or session logs.** Describe the request in general terms and ask for a private way to follow up if needed.
