@@ -1,5 +1,7 @@
 node_modules/
 dist/
+/store/*
+!/store/privacy.md
 .test-host-*/
 .DS_Store
 .playwright-mcp/
