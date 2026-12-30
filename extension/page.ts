@@ -1,10 +1,72 @@
 import { t } from './i18n.js'
+import type { browser, WebMcpPort, WebMcpTool } from './api.js'
 import type { Request } from '../protocol.js'
+type WebTool = WebMcpTool & { inputSchema: unknown }
 declare global {
+  interface Document {
+    modelContext?: EventTarget & {
+      getTools(): Promise<WebTool[]>
+      executeTool(tool: WebTool, input: object | string): Promise<unknown>
+    }
+  }
   interface Window {
     finishRightHandPicker?: (save: boolean) => void
   }
 }
+
+// A page-provided API cannot access extension ports. Relay its preview only.
+export function relayWebMcp(channel: WebMcpPort['name'], event: string) {
+  const { chrome } = globalThis as unknown as { chrome: typeof browser }
+  const port = chrome.runtime.connect({ name: channel })
+  const forward = (change: Event) => {
+    if (change instanceof CustomEvent && Array.isArray(change.detail)) port.postMessage(change.detail)
+  }
+  document.addEventListener(event, forward)
+  port.onDisconnect.addListener(() => {
+    document.removeEventListener(event, forward)
+    document.dispatchEvent(new Event(event + ':stop'))
+  })
+}
+
+export async function previewWebMcp(
+  watch?: { channel: WebMcpPort['name'] } | { event: string },
+): Promise<WebMcpTool[] | null | 'watching' | 'relay'> {
+  const api = document.modelContext
+  if (typeof api?.getTools !== 'function' || typeof api.executeTool !== 'function') return null
+
+  const snapshot = async () => {
+    const tools = await api.getTools()
+    return tools.map((tool) => ({
+      name: tool?.name,
+      description: typeof tool?.description === 'string' ? tool.description.slice(0, 300) : undefined,
+    }))
+  }
+
+  if (typeof api.addEventListener !== 'function') return snapshot()
+  if (!watch) return 'relay'
+  const controller = new AbortController()
+  let send: (tools: WebMcpTool[]) => void
+  if ('channel' in watch) {
+    const { chrome } = globalThis as unknown as { chrome: typeof browser }
+    const port = chrome.runtime.connect({ name: watch.channel })
+    port.onDisconnect.addListener(() => controller.abort())
+    send = (tools) => port.postMessage(tools)
+  } else {
+    const { event } = watch
+    document.addEventListener(event + ':stop', () => controller.abort(), { once: true })
+    send = (tools) => document.dispatchEvent(new CustomEvent(event, { detail: tools }))
+  }
+  let version = 0
+  async function update() {
+    const request = ++version
+    const tools = await snapshot().catch(() => [])
+    if (!controller.signal.aborted && request === version) send(tools)
+  }
+  api.addEventListener('toolchange', update, { signal: controller.signal })
+  void update()
+  return 'watching'
+}
+
 export function finishPicker(save: boolean) {
   window.finishRightHandPicker?.(save)
 }
@@ -226,26 +288,26 @@ export async function page(
         })
       case 'web_tools':
       case 'web_call': {
-        type WebTool = { name: string; description: string; inputSchema: unknown }
-        const api = (
-          document as Document & {
-            modelContext?: {
-              getTools(): Promise<WebTool[]>
-              executeTool(tool: WebTool, input: object): Promise<unknown>
-            }
-          }
-        ).modelContext
+        const api = document.modelContext
         if (!api?.getTools) throw Error(labels.webUnavailable)
         const tools = await api.getTools()
         if (request.action === 'web_tools')
           return JSON.stringify(
-            tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+            tools.map(({ name, description, inputSchema }) => ({
+              name,
+              description,
+              inputSchema: typeof inputSchema === 'string' ? JSON.parse(inputSchema) : inputSchema,
+            })),
           )
         const matches = tools.filter((tool) => tool.name === request.target)
         if (matches.length !== 1) throw Error(labels.unknownTool)
-        return JSON.stringify(
-          (await api.executeTool(matches[0], JSON.parse(request.input || '{}'))) ?? null,
-        )
+        // Before Chrome 155, executeTool required a second argument even for tools without a schema.
+        const [tool] = matches
+        const input = request.input || '{}'
+        const stringInput = typeof tool.inputSchema === 'string' ||
+          (tool.inputSchema == null && api instanceof EventTarget && api.executeTool.length === 2)
+        const result = await api.executeTool(tool, stringInput ? input : JSON.parse(input))
+        return typeof result === 'string' ? result : JSON.stringify(result ?? null)
       }
       default:
         throw Error('Unsupported action')

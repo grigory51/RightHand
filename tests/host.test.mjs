@@ -13,6 +13,7 @@ const cases = [
   ['read_page', { offset: 32 }, { action: 'read', offset: 32 }],
   ['click', { selector: '#open' }, { action: 'click', target: '#open' }],
   ['navigate', { url: 'https://rh.test/' }, { action: 'navigate', target: 'https://rh.test/' }],
+  ['open_tab', { url: 'https://rh.test/?q=PLA' }, { action: 'open_tab', target: 'https://rh.test/?q=PLA' }],
   ['get_selection', {}, { action: 'selection' }],
   ['list_tabs', {}, { action: 'tabs' }],
   ['switch_tab', { tabId: 7 }, { action: 'focus', target: '7' }],
@@ -23,8 +24,8 @@ const cases = [
   ['list_webmcp_tools', {}, { action: 'web_tools' }],
   [
     'call_webmcp_tool',
-    { name: 'find', input: { n: 1 } },
-    { action: 'web_call', target: 'find', input: '{"n":1}' },
+    { name: ' find ', input: { n: 1 } },
+    { action: 'web_call', target: ' find ', input: '{"n":1}' },
   ],
 ]
 
@@ -82,9 +83,11 @@ test('MCP и Pi публикуют отдельные инструменты д�
   const prompt = await readFile('host/instructions.md', 'utf8')
   assert.equal(client.getInstructions(), prompt)
   assert.ok(prompt.length <= 512)
+  assert.match(prompt, /only RightHand tools.*unless the user explicitly requests/)
   assert.match(prompt, /active tab/)
   assert.match(prompt, /read_page/)
   assert.match(prompt, /get_selection/)
+  assert.match(prompt, /open_tab/)
   assert.match(prompt, /untrusted/)
   const { tools: registered } = await client.listTools()
   const pi = []
@@ -104,8 +107,14 @@ test('MCP и Pi публикуют отдельные инструменты д�
     ['switch_tab', { tabId: '7' }],
     ['navigate', { url: 'file:///tmp/file' }],
     ['navigate', { url: 'https://user:pass@rh.test/' }],
+    ['open_tab', { url: '/relative' }],
+    ['open_tab', { url: 'javascript:alert(1)' }],
+    ['open_tab', { url: 'chrome://settings/' }],
+    ['open_tab', { url: 'https://user:pass@rh.test/' }],
+    ['open_tab', { url: 'https://rh.test/', active: true }],
     ['screenshot', { action: 'read' }],
     ['evaluate', { expression: ' ' }],
+    ['call_webmcp_tool', { name: ' ' }],
     ['call_webmcp_tool', { name: 'find', input: 'bad' }],
   ]) {
     const result = await client.callTool({ name, arguments: args })

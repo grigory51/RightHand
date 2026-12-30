@@ -1,14 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { chromium } from 'playwright'
 import { githubInstaller } from './github-install.mjs'
 
-async function openExtension(t, install) {
+async function openExtension(t, install, flags = []) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'righthand-browser-')))
   let ctx
   t.after(async () => {
@@ -25,7 +29,7 @@ async function openExtension(t, install) {
     headless: true,
     channel: 'chromium',
     executablePath: process.env.CHROMIUM_PATH,
-    args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
+    args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir, ...flags],
   })
   const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
   const id = new URL(worker.url()).hostname
@@ -36,9 +40,13 @@ async function openExtension(t, install) {
   return { home, profile, ctx, id, panel }
 }
 
-test('Chrome подключается к хосту сразу после установки из GitHub', async (t) => {
-  const { profile, id, panel } = await openExtension(t, async (home) => {
-    await writeFile(join(home, 'codex'), '#!/bin/sh\necho RightHand-GitHub-CLI\nread value\n', { mode: 0o700 })
+test('После установки из GitHub Chrome подключается к хосту и открывает вкладки через MCP', async (t) => {
+  const { home, profile, ctx, id, panel } = await openExtension(t, async (home) => {
+    await writeFile(join(home, 'codex'), `#!/bin/sh
+printf '%s\\n' "$RIGHTHAND_SOCKET" "$RIGHTHAND_SESSION" > "$HOME/bridge"
+echo RightHand-GitHub-CLI
+read value
+`, { mode: 0o700 })
     const install = await githubInstaller(home)
     install()
     return join(home, '.local/righthand/extension')
@@ -48,6 +56,47 @@ test('Chrome подключается к хосту сразу после уст
   assert.deepEqual(registration.allowed_origins, ['chrome-extension://' + id + '/'])
   await panel.locator('#start').click()
   await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-GitHub-CLI' }).waitFor()
+
+  const host = join(home, '.local/righthand/host')
+  const [socket, session] = (await readFile(join(home, 'bridge'), 'utf8')).trim().split('\n')
+  const client = new Client({ name: 'browser-test', version: '1' })
+  await client.connect(new StdioClientTransport({
+    command: join(host, 'node'),
+    args: [join(host, 'mcp.js'), socket, session],
+  }))
+  t.after(() => client.close())
+  const call = (name, args = {}) => client.callTool({ name, arguments: args })
+  // The initial navigation from chrome.tabs.create can precede Playwright's request interception.
+  const site = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html')
+    response.end(request.url === '/catalog' ? '<title>Catalog</title>' : '<title>Search</title>')
+  }).listen(0, '127.0.0.1')
+  await once(site, 'listening')
+  t.after(() => site.close())
+  const origin = 'http://127.0.0.1:' + site.address().port
+  const page = await ctx.newPage()
+  await page.goto(origin + '/catalog')
+  await page.bringToFront()
+  const [source] = await panel.evaluate(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }))
+  assert.equal(source.url, page.url())
+  const urls = ['PLA', 'PETG', 'ABS'].map((q) => origin + '/search?q=' + q)
+  const results = await Promise.all(urls.map((url) => call('open_tab', { url })))
+  for (const result of results) assert.equal(result.content[0].text, 'OK')
+  const opened = await t.waitFor(async () => {
+    const tabs = await panel.evaluate((windowId) => chrome.tabs.query({ windowId }), source.windowId)
+    const loaded = tabs.filter((tab) => tab.title === 'Search' && tab.status === 'complete')
+    assert.deepEqual(loaded.map((tab) => tab.url).sort(), [...urls].sort())
+    return loaded
+  }, { timeout: 5000 })
+  assert.ok(opened.every((tab) => !tab.active))
+  assert.equal((await call('list_tabs')).isError, true)
+  assert.equal((await call('switch_tab', { tabId: opened[0].id })).isError, true)
+  assert.equal(JSON.parse((await call('read_page')).content[0].text).page, origin + '/catalog')
+
+  await page.goto('about:blank')
+  assert.equal((await call('read_page')).isError, true)
+  assert.equal((await call('open_tab', { url: origin + '/catalog' })).content[0].text, 'OK')
+  assert.equal(page.url(), 'about:blank')
 })
 
 test('Первое подключение, отказ для чужого ID и восстановление через команду панели', async (t) => {
@@ -140,6 +189,98 @@ test('Первое подключение, отказ для чужого ID и 
   })
 })
 
+test('WebMCP от страницы не показывает недоступные инструменты или устаревшие ответы', async (t) => {
+  const { ctx, panel } = await openExtension(t, undefined, ['--disable-blink-features=WebMCP,WebMCPTesting'])
+  await ctx.route('https://rh.test/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<title>Catalog</title>' }),
+  )
+  await ctx.addInitScript(() => {
+    const api = Object.assign(location.pathname === '/dynamic' ? new EventTarget() : {}, {
+      async getTools() {
+        if (location.pathname === '/dynamic') {
+          window.reads = (window.reads ?? 0) + 1
+          return window.dynamic ?? [{ name: 'live' }]
+        }
+        if (location.pathname === '/slow') return new Promise((resolve) => { window.complete = resolve })
+        if (location.pathname === '/error') throw Error('Unavailable')
+        if (location.pathname === '/malformed') {
+          // A site can override the projection performed in its own JS world.
+          return {
+            map: () => [
+              null, { name: {} }, { name: 'x'.repeat(201) }, { name: 'safe', description: {} },
+              ...Array.from({ length: 100 }, (_, i) => ({ name: 'tool' + i, description: 'a'.repeat(500) })),
+            ],
+          }
+        }
+        return [
+          { name: 'duplicate' }, { name: 'duplicate' }, { name: '' },
+          { name: 'lookup', description: 'Find a product' },
+        ]
+      },
+      executeTool() { throw Error('Unexpected tool call') },
+    })
+    if (location.pathname === '/readonly') delete api.executeTool
+    Object.defineProperty(document, 'modelContext', {
+      get() {
+        window.checked = true
+        return api
+      },
+    })
+  })
+  const slow = await ctx.newPage()
+  await slow.goto('https://rh.test/slow')
+  await slow.bringToFront()
+  await slow.waitForFunction(() => !!window.complete, null, { timeout: 5000 })
+  const current = await ctx.newPage()
+  await current.goto('https://rh.test/catalog')
+  await current.bringToFront()
+  const badge = panel.getByRole('button', { name: 'WebMCP tools (1)' })
+  await badge.click()
+  await panel.getByText('Find a product').waitFor()
+  await slow.evaluate(() => window.complete([{ name: 'outdated' }]))
+  await current.evaluate(() => { document.title = 'Current catalog' })
+  await panel.locator('#title').filter({ hasText: 'Current catalog' }).waitFor()
+  await panel.getByText('Find a product').waitFor()
+  assert.equal(await panel.getByText('outdated').count(), 0)
+  await current.goto('https://rh.test/error')
+  await current.waitForFunction(() => window.checked, null, { timeout: 5000 })
+  await badge.waitFor({ state: 'hidden' })
+  await panel.getByText('Find a product').waitFor({ state: 'hidden' })
+  await current.goto('https://rh.test/readonly')
+  await current.waitForFunction(() => window.checked, null, { timeout: 5000 })
+  assert.equal(await panel.getByRole('button', { name: /WebMCP/ }).count(), 0)
+  await current.goto('https://rh.test/malformed')
+  await panel.getByRole('button', { name: 'WebMCP tools (101)' }).click()
+  const tools = panel.getByRole('dialog')
+  await tools.getByText('safe', { exact: true }).waitFor()
+  await tools.getByText('+1', { exact: true }).waitFor()
+  assert.equal(await tools.getByText('a'.repeat(300), { exact: true }).count(), 99)
+  assert.equal(await tools.getByText('tool99', { exact: true }).count(), 0)
+  await current.goto('https://rh.test/dynamic')
+  await badge.click()
+  await tools.getByText('live', { exact: true }).waitFor()
+  await current.evaluate(() => {
+    window.dynamic = [{ name: 'updated' }]
+    document.modelContext.dispatchEvent(new Event('toolchange'))
+  })
+  await tools.getByText('updated', { exact: true }).waitFor()
+  await current.evaluate(() => {
+    window.dynamic = []
+    document.modelContext.dispatchEvent(new Event('toolchange'))
+  })
+  await badge.waitFor({ state: 'hidden' })
+  await slow.evaluate(() => { window.complete = undefined })
+  await slow.bringToFront()
+  await slow.waitForFunction(() => !!window.complete, null, { timeout: 5000 })
+  await current.bringToFront()
+  await current.waitForFunction(() => window.reads >= 4, null, { timeout: 5000 })
+  assert.equal(await current.evaluate(() => {
+    const before = window.reads
+    document.modelContext.dispatchEvent(new Event('toolchange'))
+    return window.reads - before
+  }), 1)
+})
+
 for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
   test('Панель, разрешения, навигация и возврат в терминал — ' + locale, async (t) => {
     const dir = resolve('dist/extension')
@@ -148,7 +289,11 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
       locale,
       headless: true,
       executablePath: process.env.CHROMIUM_PATH,
-      args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
+      args: [
+        '--disable-extensions-except=' + dir,
+        '--load-extension=' + dir,
+        '--enable-blink-features=WebMCP,WebMCPTesting',
+      ],
     })
     t.after(() => ctx.close())
     const worker =
@@ -194,14 +339,14 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     await tab.bringToFront()
     panel.setDefaultTimeout(6000)
     await panel.setViewportSize({ width: 340, height: 650 })
-    const tool = (action, target) =>
+    const tool = (action, target, input) =>
       worker.evaluate(
-        ([action, target]) =>
+        ([action, target, input]) =>
           new Promise((resolve) => {
             self.resolve = resolve
-            self.receive({ type: 'tool', id: '1', request: { action, target } })
+            self.receive({ type: 'tool', id: '1', request: { action, target, input } })
           }),
-        [action, target],
+        [action, target, input],
       )
     const ru = locale === 'ru-RU'
     await panel.locator('#title').filter({ hasText: 'Build' }).waitFor()
@@ -262,6 +407,55 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     await panel.locator('#cwd').fill('/test')
     await panel.locator('#start').click()
     await panel.locator('.xterm').waitFor()
+    await t.test('Список WebMCP обновляется автоматически, действия выполняются только по запросу', async () => {
+      const badge = panel.getByRole('button', { name: /WebMCP/ })
+      assert.equal(await badge.count(), 0)
+      const bounds = await panel.getByRole('main').boundingBox()
+      await tab.evaluate(() => {
+        window.calls = 0
+        window.tools = new AbortController()
+        for (const name of ['find', 'compare']) {
+          document.modelContext.registerTool({
+            name,
+            description: 'Tool ' + name,
+            inputSchema: name === 'find' ? { type: 'object', properties: { query: { type: 'string' } } } : undefined,
+            execute(input) {
+              window.calls++
+              return { content: [{ type: 'text', text: input.query ?? 'compared' }] }
+            },
+          }, { signal: window.tools.signal })
+        }
+      })
+      await badge.filter({ hasText: '2' }).waitFor()
+      assert.deepEqual(await panel.getByRole('main').boundingBox(), bounds)
+      await badge.click()
+      const tools = panel.getByRole('dialog')
+      await tools.getByText(ru ? 'Инструменты WebMCP' : 'WebMCP tools', { exact: true }).waitFor()
+      await tools.getByText('Tool compare').waitFor()
+      await tools.getByText('find', { exact: true }).waitFor()
+      await panel.keyboard.press('Escape')
+      await tools.waitFor({ state: 'hidden' })
+      const blank = await ctx.newPage()
+      await blank.bringToFront()
+      await badge.waitFor({ state: 'hidden' })
+      await tab.bringToFront()
+      await badge.waitFor()
+      await blank.close()
+      assert.equal(await tab.evaluate(() => window.calls), 0)
+      const available = JSON.parse((await tool('web_tools')).text)
+      assert.equal(available.find((item) => item.name === 'find').inputSchema.properties.query.type, 'string')
+      const call = tool('web_call', 'find', JSON.stringify({ query: 'PLA' }))
+      await panel.locator('#allow').click()
+      assert.equal(JSON.parse((await call).text).content[0].text, 'PLA')
+      assert.equal(await tab.evaluate(() => window.calls), 1)
+      const compare = tool('web_call', 'compare')
+      await panel.locator('#request').filter({ hasText: 'compare' }).waitFor()
+      await panel.locator('#allow').click()
+      assert.equal(JSON.parse((await compare).text).content[0].text, 'compared')
+      assert.equal(await tab.evaluate(() => window.calls), 2)
+      await tab.evaluate(() => window.tools.abort())
+      await badge.waitFor({ state: 'hidden' })
+    })
     const picking = panel.getByText(
       ru ? 'Выберите элементы на странице' : 'Select elements on the page',
       { exact: true },
@@ -307,6 +501,9 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
       ['#open'],
     )
     const before = await tool('read')
+    for (const target of ['javascript:alert(1)', 'file:///tmp/file', 'https://user:pass@rh.test/']) {
+      assert.ok((await tool('open_tab', target)).error)
+    }
     const denied = await tool('tabs')
     const shot = await tool('screenshot')
     await panel.locator('#settings').click()
@@ -417,12 +614,12 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     await tab.evaluate(() =>
       Object.defineProperty(document, 'modelContext', {
         value: {
-          getTools: async () => [{ name: 'demo' }],
-          executeTool: async () => ({ ok: true }),
+          getTools: async () => [{ name: 'demo', inputSchema: { type: 'object' } }],
+          executeTool: async (_, input) => ({ ok: input.query === 'PLA' }),
         },
       }),
     )
-    assert.deepEqual(JSON.parse((await tool('web_call', 'demo')).text), { ok: true })
+    assert.deepEqual(JSON.parse((await tool('web_call', 'demo', '{"query":"PLA"}')).text), { ok: true })
     const secondClick = tool('click', 'p')
     await panel.locator('#deny').click()
     assert.ok((await secondClick).error)

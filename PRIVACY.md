@@ -2,7 +2,7 @@
 
 [Русская версия](store/privacy.md)
 
-Published by RightHand · Last updated December 30, 2026
+Published by RightHand · Last updated December 31, 2026
 
 RightHand connects your browser to a command-line agent running on your computer. **The agent can read the active page and send its contents, your prompts and tool results to a model provider.** This includes pages where you are signed in. Switching tabs or windows changes which page the agent can access next. Closing the panel leaves the agent running.
 
@@ -11,6 +11,7 @@ RightHand connects your browser to a command-line agent running on your computer
 - **Terminal.** The local host checks your PATH for supported agents, starts the agent you choose in the selected or newly created working directory, and relays terminal input and output. The agent inherits the host environment and may use existing credentials, files and integrations.
 - **Active tab.** To display the page and direct tool calls, the extension tracks tab and window changes and reads the tab ID, title, URL and icon address. The browser may request the icon from the server specified by the site. The panel omits the Referer header for this request. If you enable access to other tabs, the agent can list the titles and IDs of regular HTTP(S) tabs in the same window and switch between them.
 - **Page content.** On request, the page reader returns the title, address without the query string or fragment, visible text, element labels and CSS selectors. The agent can retrieve text snippets and elements you select. If screenshots are enabled, it can also capture the visible part of the active tab. These results may contain private messages, account information or other sensitive material.
+- **WebMCP.** While the panel or popup is open, the extension automatically checks the active tab for site tools and shows their count. Click the badge to see tool names and descriptions without running any tools. These details stay in the extension. The agent receives the list with parameter definitions only when it calls `list_webmcp_tools`.
 - **Actions.** The extension receives URLs to open, selectors to click and requests to use tools offered by the site. A WebMCP call sends arguments to the site and returns the result to the agent. Navigation and actions can change site data using your signed-in session.
 - **DevTools.** With your approval, the extension processes console messages and network events. The network log records HTTP status codes, origins and paths. The agent can also run JavaScript on the page, read additional data available to the page and change its state. This access covers the entire approved interval without a separate prompt for each expression.
 
@@ -24,7 +25,9 @@ RightHand connects your browser to a command-line agent running on your computer
 | `debugger`, `alarms` | Enable DevTools for the current tab for up to 15 minutes after approval and schedule disconnection. |
 | `storage` | Save popup, screenshot, tab access and confirmation settings locally in your browser profile. |
 
-RightHand asks before clicks and WebMCP calls by default. You can turn these prompts off independently in settings. Navigation to an HTTP(S) address does not require a separate RightHand prompt. These controls apply to RightHand tools. The agent's other tools and access to your computer have their own permissions.
+The agent can open an HTTP(S) URL without a username or password in the active tab (`navigate`) or in a new background tab in the same window (`open_tab`). Neither action requires DevTools access or a separate RightHand prompt. The setting for access to other tabs controls only listing and switching tabs.
+
+RightHand asks before clicks and WebMCP calls by default. You can turn these prompts off independently in settings. These controls apply to RightHand tools. The agent's other tools and access to your computer have their own permissions.
 
 ## Who receives the data
 

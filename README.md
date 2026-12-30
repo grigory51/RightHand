@@ -46,6 +46,8 @@ Chrome Native Messaging connects the extension to a local host. The host starts 
 
 RightHand’s **Model Context Protocol (MCP)** server gives Codex, Claude Code and OpenCode tools such as `read_page`, `get_selection` and `click`. Pi gets the same tools through a Pi extension. They work with your active tab, including sites where you’re signed in.
 
-On sites that support **WebMCP**, your agent can discover the site's tools with `list_webmcp_tools` and run them with `call_webmcp_tool`. By default, RightHand asks before each WebMCP call. You can change this setting independently of click confirmations.
+`navigate` replaces the current page. `open_tab` opens a link in the background and keeps your current tab active. Only `list_tabs` and `switch_tab` need the **List and switch tabs** setting.
+
+The **WebMCP** badge shows how many tools the active page offers. Click it to see their names and descriptions without running them. Your agent can list tools and their parameters with `list_webmcp_tools` and run a tool with `call_webmcp_tool`. By default, RightHand asks before running a site tool. You can change this setting independently of click confirmations.
 
 [Support](https://github.com/grigory51/RightHand/issues) · [Privacy policy](PRIVACY.md) · [Privacy policy (RU)](store/privacy.md)

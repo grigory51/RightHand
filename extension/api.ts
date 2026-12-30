@@ -3,6 +3,7 @@ export type Tab = {
   id: number
   windowId: number
   active: boolean
+  status?: string
   url?: string
   title?: string
   favIconUrl?: string
@@ -18,6 +19,8 @@ export type SettingsChange = Partial<Omit<Settings, 'confirmations'>> & {
   confirmations?: Partial<Settings['confirmations']>
 }
 export type Attachment = { label: string; selector?: string; tag?: string }
+export type WebMcpTool = { name: string; description?: string }
+export type WebMcpSummary = { count: number; tools: WebMcpTool[] }
 export type Session = Extract<Server, { type: 'started' }> & {
   size?: Pick<Extract<Client, { type: 'resize' }>, 'cols' | 'rows'>
 }
@@ -40,6 +43,7 @@ export type View =
       favIconUrl?: string
       revision: number
       context: Attachment[]
+      webMcp?: WebMcpSummary
       picking: boolean
       permission?: { id: string; text: string }
       toolError: string
@@ -47,12 +51,14 @@ export type View =
 type Event<T extends unknown[]> = { addListener(fn: (...args: T) => void): void }
 export type Port<In, Out> = {
   name: string
-  sender?: { url?: string }
+  sender?: { url?: string; tab?: Tab; frameId?: number }
   postMessage(m: Out): void
   onMessage: Event<[In]>
   onDisconnect: Event<[]>
   disconnect(): void
 }
+export type WebMcpPort = Port<WebMcpTool[], never> & { name: `webmcp:${string}` }
+type PanelPort = Port<UI, View> & { name: 'panel' }
 type Debuggee = { tabId: number }
 interface Browser {
   i18n: {
@@ -61,9 +67,10 @@ interface Browser {
   runtime: {
     id: string
     getManifest(): { version: string; homepage_url: string }
-    connect(options: { name: string }): Port<View, UI>
+    connect(options: { name: WebMcpPort['name'] }): Port<never, WebMcpTool[]>
+    connect(options: { name: 'panel' }): Port<View, UI>
     connectNative(name: string): Port<Server, Client>
-    onConnect: Event<[Port<UI, View>]>
+    onConnect: Event<[PanelPort | WebMcpPort]>
     onInstalled: Event<[]>
     getURL(path: string): string
     lastError?: { message: string }
@@ -84,6 +91,7 @@ interface Browser {
   tabs: {
     get(id: number): Promise<Tab>
     query(options: object): Promise<Tab[]>
+    create(options: { windowId: number; url: string; active: boolean }): Promise<Tab>
     update(id: number, options: object): Promise<Tab>
     captureVisibleTab(windowId: number, options: object): Promise<string>
     onActivated: Event<[{ tabId: number; windowId: number }]>

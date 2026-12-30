@@ -1,0 +1,15 @@
+.webmcp-badge {
+  flex: none;
+}
+@media (max-width: 20rem) {
+  .webmcp-badge__count {
+    display: none;
+  }
+}
+.webmcp-tools {
+  box-sizing: border-box;
+  width: min(20rem, calc(100vw - var(--g-spacing-6)));
+  max-height: 65dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

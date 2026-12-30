@@ -6,19 +6,24 @@ import {
   type View,
   type Tab,
   type Settings,
+  type WebMcpPort,
+  type WebMcpSummary,
+  type WebMcpTool,
 } from './api.js'
-import { page, pageMessages, finishPicker } from './page.js'
+import { page, pageMessages, finishPicker, previewWebMcp, relayWebMcp } from './page.js'
 import { setBrowserLanguage, t } from './i18n.js'
 import { TerminalSession } from './terminal-session.js'
 import * as devtools from './devtools.js'
 import type { Request, Response, Client, Server } from '../protocol.js'
 
+type WebMcpPreview = { channel: WebMcpPort['name']; port?: WebMcpPort; summary?: WebMcpSummary }
 const panels = new Set<Port<UI, View>>()
 let host: Port<Server, Client> | undefined
 let session: TerminalSession | undefined
 let agents: Extract<Server, { type: 'agents' }> | undefined
 let tab: Tab | undefined
 let revision = 0
+let webMcp: WebMcpPreview | undefined
 let picking: { tabId: number } | undefined
 let toolError = ''
 const selections = new Map<number, { url?: string; items: Attachment[] }>()
@@ -53,6 +58,7 @@ function view(): View {
     favIconUrl: tab?.favIconUrl,
     revision,
     context: selection(tab),
+    webMcp: webMcp?.summary,
     picking: picking !== undefined,
     permission,
     toolError,
@@ -70,11 +76,71 @@ function cancelPicker() {
   picking = undefined
   void chrome.scripting.executeScript({ target, func: finishPicker, args: [false] }).catch(console.error)
 }
+function clearWebMcp() {
+  const previous = webMcp
+  webMcp = undefined
+  previous?.port?.disconnect()
+}
+function updateWebMcp(preview: WebMcpPreview, data: unknown) {
+  if (preview !== webMcp || !Array.isArray(data)) return
+  // Even the projection returned by a MAIN script is controlled by the page.
+  const unique = new Map<string, WebMcpTool | undefined>()
+  for (const item of data) {
+    const name = item?.name
+    if (typeof name !== 'string' || name.length > 200 || !name.trim()) continue
+    // The agent can only call a tool if its name identifies a single entry.
+    if (unique.has(name)) unique.set(name, undefined)
+    else unique.set(name, {
+      name,
+      description: typeof item.description === 'string' ? item.description.slice(0, 300) : undefined,
+    })
+  }
+  const tools: WebMcpTool[] = []
+  let count = 0
+  for (const tool of unique.values()) {
+    if (!tool) continue
+    count++
+    if (tools.length < 100) tools.push(tool)
+  }
+  if (!count && !preview.summary) return
+  preview.summary = count ? { count, tools } : undefined
+  broadcast(view())
+}
+async function detectWebMcp() {
+  if (!panels.size || webMcp || tab?.status === 'loading' || !tab?.url || !/^https?:/.test(tab.url)) return
+  const preview: WebMcpPreview = { channel: `webmcp:${crypto.randomUUID()}` }
+  webMcp = preview
+  const target = { tabId: tab.id }
+  try {
+    const [native] = await chrome.scripting.executeScript({
+      target, func: previewWebMcp, args: [{ channel: preview.channel }],
+    })
+    if (preview !== webMcp || native?.result === 'watching') return
+    // Page-provided implementations are only visible in the main world.
+    let tools = native?.result ?? (await chrome.scripting.executeScript({
+      target, func: previewWebMcp, args: [], world: 'MAIN',
+    }))[0]?.result
+    if (preview === webMcp && tools === 'relay') {
+      const event = crypto.randomUUID()
+      await chrome.scripting.executeScript({ target, func: relayWebMcp, args: [preview.channel, event] })
+      if (preview !== webMcp) return
+      tools = (await chrome.scripting.executeScript({
+        target, func: previewWebMcp, args: [{ event }], world: 'MAIN',
+      }))[0]?.result
+    }
+    updateWebMcp(preview, tools)
+  } catch {
+    // Restricted pages and documents replaced during injection have no preview.
+    if (preview === webMcp) clearWebMcp()
+  }
+}
 function bind(next?: Tab) {
   if (next?.incognito) throw Error(t('incognito'))
   const previous = tab
   tab = next
-  if (previous?.id !== next?.id || previous?.url !== next?.url) {
+  const changed = previous?.id !== next?.id || previous?.url !== next?.url
+  if (changed || next?.status === 'loading') clearWebMcp()
+  if (changed) {
     cancelPicker()
     revision++
     toolError = ''
@@ -82,6 +148,7 @@ function bind(next?: Tab) {
     if (!next || !devtools.allowed(next)) void devtools.revoke()
   }
   broadcast(view())
+  void detectWebMcp()
 }
 let latestQuery: Promise<Tab[]>
 async function refreshTab() {
@@ -120,6 +187,12 @@ function confirmAccess(text: string): Promise<void> {
     broadcast(view())
   })
 }
+function navigationUrl(target?: string) {
+  const url = new URL(target ?? '')
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+    throw Error(t('invalidUrl'))
+  return url.href
+}
 async function execute(request: Request | { action: 'pick' }): Promise<Response> {
   await refreshTab()
   const current = tab
@@ -129,6 +202,11 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
     if (revision !== originalRevision) throw Error(t('tabChanged'))
   }
   if (!current) throw Error(t('openTab'))
+  if (request.action === 'open_tab') {
+    const url = navigationUrl(request.target)
+    await chrome.tabs.create({ windowId: current.windowId, url, active: false })
+    return { text: 'OK' }
+  }
   if (!current.url) throw Error(t('noUrl'))
   if (!/^https?:/.test(current.url)) throw Error(t('openPage'))
   const tabId = current.id
@@ -178,10 +256,7 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
       return { text }
     }
     case 'navigate': {
-      const url = new URL(request.target ?? '')
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-        throw Error(t('invalidUrl'))
-      await chrome.tabs.update(tabId, { url: url.href })
+      await chrome.tabs.update(tabId, { url: navigationUrl(request.target) })
       return { text: 'OK' }
     }
     case 'click':
@@ -373,19 +448,37 @@ async function handle(message: UI) {
   host.postMessage(message)
 }
 chrome.runtime.onConnect.addListener((panel) => {
-  if (panel.name !== 'panel' || !panel.sender?.url?.startsWith(chrome.runtime.getURL('panel.html')))
+  if (panel.name !== 'panel') {
+    const preview = webMcp
+    if (panel.name !== preview?.channel || panel.sender?.tab?.id !== tab?.id || panel.sender?.frameId !== 0) {
+      panel.disconnect()
+      return
+    }
+    preview.port = panel
+    panel.onMessage.addListener((tools) => updateWebMcp(preview, tools))
+    panel.onDisconnect.addListener(() => {
+      if (preview !== webMcp) return
+      webMcp = undefined
+      broadcast(view())
+    })
     return
+  }
+  if (!panel.sender?.url?.startsWith(chrome.runtime.getURL('panel.html'))) return
   setBrowserLanguage()
   panels.add(panel)
   panel.onDisconnect.addListener(() => {
     panels.delete(panel)
-    if (!panels.size) decide?.(false)
+    if (!panels.size) {
+      clearWebMcp()
+      decide?.(false)
+    }
   })
   panel.onMessage.addListener((message) => void handle(message).catch(error))
   void ready
     .then(async () => {
       await refreshTab()
       if (!panels.has(panel)) return
+      void detectWebMcp()
       panel.postMessage(view())
       if (agents) panel.postMessage(agents)
       if (session) {

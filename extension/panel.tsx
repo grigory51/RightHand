@@ -35,6 +35,7 @@ import { browser as chrome, type Session, type Settings, type UI, type View } fr
 import { setBrowserLanguage, t } from './i18n.js'
 import { HostSetup } from './components/HostSetup/HostSetup.js'
 import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
+import { WebMcpBadge } from './components/WebMcpBadge/WebMcpBadge.js'
 import { agents as catalog, agentNames, type Agent } from '../protocol.js'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
@@ -248,6 +249,7 @@ function Panel() {
         <Text id="title" className="tab-title" ellipsis title={view?.title} aria-live="polite">
           {view?.title || t('currentTab')}
         </Text>
+        {view?.webMcp && <WebMcpBadge key={view.revision} {...view.webMcp} />}
         <Button
           id="pick"
           view="flat"

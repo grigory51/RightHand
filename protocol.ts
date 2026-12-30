@@ -26,6 +26,7 @@ export const actions = [
   'read',
   'click',
   'navigate',
+  'open_tab',
   'selection',
   'tabs',
   'focus',
