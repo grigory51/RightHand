@@ -18,15 +18,19 @@ export type SettingsChange = Partial<Omit<Settings, 'confirmations'>> & {
   confirmations?: Partial<Settings['confirmations']>
 }
 export type Attachment = { label: string; selector?: string; tag?: string }
+export type Session = Extract<Server, { type: 'started' }> & {
+  size?: Pick<Extract<Client, { type: 'resize' }>, 'cols' | 'rows'>
+}
 export type UI =
   | Client
   | { type: 'pick' | 'retry' }
   | { type: 'finishPick'; save: boolean }
-  | { type: 'clear'; index?: number }
+  | { type: 'clear'; revision: number; index?: number }
   | { type: 'deny' | 'allow'; id: string }
   | { type: 'settings'; change: SettingsChange }
 export type View =
-  | Server
+  | Exclude<Server, { type: 'started' }>
+  | Session
   | { type: 'hostDisconnected'; reason: string }
   | { type: 'replay'; data: string }
   | {
@@ -34,6 +38,7 @@ export type View =
       settings: Settings
       title: string
       favIconUrl?: string
+      revision: number
       context: Attachment[]
       picking: boolean
       permission?: { id: string; text: string }

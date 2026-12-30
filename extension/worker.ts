@@ -9,19 +9,19 @@ import {
 } from './api.js'
 import { page, pageMessages, finishPicker } from './page.js'
 import { setBrowserLanguage, t } from './i18n.js'
+import { TerminalSession } from './terminal-session.js'
 import * as devtools from './devtools.js'
 import type { Request, Response, Client, Server } from '../protocol.js'
 
 const panels = new Set<Port<UI, View>>()
 let host: Port<Server, Client> | undefined
-let session: Extract<Server, { type: 'started' }> | undefined
+let session: TerminalSession | undefined
 let agents: Extract<Server, { type: 'agents' }> | undefined
-let history = ''
 let tab: Tab | undefined
 let revision = 0
 let picking: { tabId: number } | undefined
 let toolError = ''
-let context: Attachment[] = []
+const selections = new Map<number, { url?: string; items: Attachment[] }>()
 let permission: Extract<View, { type: 'view' }>['permission']
 let decide: ((ok: boolean) => void) | undefined
 let settings: Settings = {
@@ -30,13 +30,29 @@ let settings: Settings = {
   popup: false,
   confirmations: { click: true, web_call: true },
 }
+function selection(current?: Tab): Attachment[] {
+  if (!current) return []
+  const saved = selections.get(current.id)
+  return saved && saved.url === current.url ? saved.items : []
+}
+function addSelection(current: Tab, picked: Attachment[]) {
+  const items = selection(current)
+  for (const element of picked) {
+    const duplicate = items.some((item) =>
+      element.selector ? item.selector === element.selector : !item.selector && item.label === element.label,
+    )
+    if (!duplicate) items.push(element)
+  }
+  if (items.length) selections.set(current.id, { url: current.url, items })
+}
 function view(): View {
   return {
     type: 'view',
     settings,
     title: tab?.title || tab?.url || '',
     favIconUrl: tab?.favIconUrl,
-    context,
+    revision,
+    context: selection(tab),
     picking: picking !== undefined,
     permission,
     toolError,
@@ -56,15 +72,15 @@ function cancelPicker() {
 }
 function bind(next?: Tab) {
   if (next?.incognito) throw Error(t('incognito'))
-  if (tab?.id !== next?.id || tab?.url !== next?.url) {
+  const previous = tab
+  tab = next
+  if (previous?.id !== next?.id || previous?.url !== next?.url) {
     cancelPicker()
     revision++
     toolError = ''
-    context = []
     decide?.(false)
-    void devtools.revoke()
+    if (!next || !devtools.allowed(next)) void devtools.revoke()
   }
-  tab = next
   broadcast(view())
 }
 let latestQuery: Promise<Tab[]>
@@ -119,8 +135,10 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
   const target = { tabId }
   const action = request.action
   switch (action) {
-    case 'selection':
+    case 'selection': {
+      const context = selection(current)
       return { text: context.length ? JSON.stringify(context) : t('emptySelection') }
+    }
     case 'tabs':
     case 'focus': {
       if (!settings.tabs) throw Error(t('tabsDisabled'))
@@ -146,17 +164,16 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
     case 'console':
     case 'network':
     case 'evaluate': {
-      if (!devtools.allowed(tabId)) {
+      if (!devtools.allowed(current)) {
         const original = session
         if (!original) throw Error(t('sessionEnded'))
-        await confirmAccess(t('allowDevtools', { site: new URL(current.url!).host }))
+        await confirmAccess(t('allowDevtools', { site: new URL(current.url).origin }))
         await checkTab()
-        await devtools.enable(
-          tabId,
-          (url) => session === original && revision === originalRevision && current.url === url,
-        )
+        if (session !== original) throw Error(t('sessionChanged'))
+        await devtools.enable(current)
+        await checkTab()
       }
-      const text = await devtools.inspect(tabId, action, request.target)
+      const text = await devtools.inspect(current, action, request.target)
       await checkTab()
       return { text }
     }
@@ -192,10 +209,7 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
       const [output] = await pending
       if (picking !== target || !output?.result) return {}
       if (output.result.startsWith('ERROR: ')) throw Error(output.result.slice(7))
-      const picked: Attachment[] = JSON.parse(output.result)
-      for (const element of picked) {
-        if (!context.some((item) => item.selector === element.selector)) context.push(element)
-      }
+      addSelection(current, JSON.parse(output.result))
     } finally {
       if (picking === target) {
         picking = undefined
@@ -235,9 +249,8 @@ function connect() {
       session = undefined
       toolError = ''
       cancelPicker()
-      context = []
+      selections.clear()
       broadcast(view())
-      history = ''
       decide?.(false)
       void devtools.revoke()
     }
@@ -255,20 +268,18 @@ function connect() {
         agents = message
         break
       case 'started':
-        session = message
-        history = ''
+        session = new TerminalSession(message)
         break
       case 'exit':
         cancelPicker()
         session = undefined
-        history = ''
-        context = []
+        selections.clear()
         broadcast(view())
         decide?.(false)
         void devtools.revoke()
         break
       case 'data':
-        history = (history + message.data).slice(-200000)
+        session?.append(message.data)
         break
       case 'tool':
         void execute(message.request)
@@ -318,11 +329,14 @@ async function handle(message: UI) {
         .catch(error)
       await saving
       return
-    case 'clear':
-      if (message.index === undefined) context = []
-      else context.splice(message.index, 1)
+    case 'clear': {
+      if (!tab || message.revision !== revision) return
+      const items = selection(tab)
+      if (message.index !== undefined) items.splice(message.index, 1)
+      if (message.index === undefined || !items.length) selections.delete(tab.id)
       broadcast(view())
       return
+    }
     case 'allow':
     case 'deny':
       if (permission?.id === message.id) decide?.(message.type === 'allow')
@@ -348,6 +362,9 @@ async function handle(message: UI) {
       return
     case 'result':
       return
+    case 'resize':
+      if (session) session.info.size = { cols: message.cols, rows: message.rows }
+      break
     case 'start':
       await refreshTab()
       break
@@ -372,22 +389,31 @@ chrome.runtime.onConnect.addListener((panel) => {
       panel.postMessage(view())
       if (agents) panel.postMessage(agents)
       if (session) {
-        panel.postMessage(session)
-        panel.postMessage({ type: 'replay', data: history })
+        panel.postMessage(session.info)
+        panel.postMessage({ type: 'replay', data: session.history })
       }
       connect()
     })
     .catch(error)
 })
-chrome.tabs.onActivated.addListener(followActiveTab)
-chrome.windows.onFocusChanged.addListener(followActiveTab)
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  // An immediate switch back can supersede the query for the intermediate tab.
+  if (tab?.windowId === windowId && tab.id !== tabId) bind()
+  followActiveTab()
+})
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId >= 0 && tab && tab.windowId !== windowId) bind()
+  followActiveTab()
+})
 chrome.tabs.onRemoved.addListener((id) => {
+  selections.delete(id)
   if (tab?.id === id) {
     bind()
     followActiveTab()
   }
 })
 chrome.tabs.onUpdated.addListener((id, change, next) => {
+  if (change.url !== undefined && selections.get(id)?.url !== change.url) selections.delete(id)
   if (
     id === tab?.id &&
     next.active &&
@@ -408,7 +434,7 @@ chrome.contextMenus.onClicked.addListener((info, current) => {
   if (info.menuItemId !== 'ask' || current.incognito) return
   bind(current)
   const label = info.selectionText?.slice(0, 8000)
-  if (label && !context.some((item) => !item.selector && item.label === label)) context.push({ label })
+  if (label) addSelection(current, [{ label }])
   broadcast(view())
   void chrome.sidePanel?.open({ windowId: current.windowId }).catch(error)
 })

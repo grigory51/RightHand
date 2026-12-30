@@ -55,7 +55,7 @@
   "allowScreenshots": "Разрешите снимки в настройках RightHand.",
   "screenshotsRevoked": "Разрешение на снимки отозвано.",
   "sessionEnded": "Сессия завершена",
-  "allowDevtools": "Разрешить DevTools для {{site}} на 15 минут? Агент сможет читать консоль, сеть и выполнять JavaScript.",
+  "allowDevtools": "Разрешить DevTools на {{site}} в этой вкладке на срок до 15 минут? Агент сможет читать сообщения консоли и сетевые события, а также выполнять JavaScript. При смене вкладки или сайта доступ прекратится.",
   "invalidUrl": "Требуется HTTP(S) URL без учётных данных",
   "clickPrompt": "Клик по элементу {{target}} на {{site}}?",
   "webPrompt": "Вызов WebMCP {{target}} на {{site}}?",

@@ -31,7 +31,7 @@ import {
 } from '@gravity-ui/icons'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { browser as chrome, type Settings, type UI, type View } from './api.js'
+import { browser as chrome, type Session, type Settings, type UI, type View } from './api.js'
 import { setBrowserLanguage, t } from './i18n.js'
 import { HostSetup } from './components/HostSetup/HostSetup.js'
 import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
@@ -76,7 +76,7 @@ function Panel() {
   const [agents, setAgents] = useState<Agent[]>()
   const [agent, setAgent] = useState<Agent>()
   const [cwd, setCwd] = useState('')
-  const [session, setSession] = useState<Extract<View, { type: 'started' }>>()
+  const [session, setSession] = useState<Session>()
   const [dialog, setDialog] = useState<'settings' | 'stop'>()
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>()
   const [starting, setStarting] = useState(false)
@@ -151,8 +151,10 @@ function Panel() {
           setSession(message)
           const styles = getComputedStyle(host)
           const term = new Terminal({
+            ...message.size,
             fontSize: 13,
             fontFamily: styles.getPropertyValue('--g-font-family-monospace'),
+            vtExtensions: { kittyKeyboard: true },
             theme: {
               background: styles.backgroundColor,
               foreground: styles.color,
@@ -222,13 +224,14 @@ function Panel() {
   }, [session, permission, dialog, view?.picking])
 
   useLayoutEffect(() => {
-    if (!view?.picking || dialog || permission) return
+    if (!permission && (!view?.picking || dialog)) return
     const keydown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' && event.key !== 'Enter') return
-      if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) return
+      if (event.key === 'Enter' && (permission || event.target instanceof HTMLButtonElement)) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      connection.current?.postMessage({ type: 'finishPick', save: event.key === 'Enter' })
+      if (permission) send({ type: 'deny', id: permission.id })
+      else send({ type: 'finishPick', save: event.key === 'Enter' })
     }
     window.addEventListener('keydown', keydown, true)
     return () => window.removeEventListener('keydown', keydown, true)
@@ -285,14 +288,14 @@ function Panel() {
       </Flex>
       {view?.picking && (
         <Flex className="selection" alignItems="center" gap="spacing-2">
-          <Text className="tab-title">{t('pick')}</Text>
-          <Button onClick={() => send({ type: 'finishPick', save: false })}>{t('cancel')}</Button>
-          <Button view="action" onClick={() => send({ type: 'finishPick', save: true })}>
+          <Text className="tab-title" ellipsis title={t('pick')}>{t('pick')}</Text>
+          <Button size="s" onClick={() => send({ type: 'finishPick', save: false })}>{t('cancel')}</Button>
+          <Button size="s" view="action" onClick={() => send({ type: 'finishPick', save: true })}>
             {t('done')}
           </Button>
         </Flex>
       )}
-      {!!view?.context.length && (
+      {!view?.picking && !!view?.context.length && (
         <Flex className="attachments" alignItems="center" gap="spacing-2">
           {view.context.map((item, index) => (
             <Label
@@ -303,7 +306,7 @@ function Panel() {
               title={item.label}
               icon={<Text color="secondary">{index + 1}</Text>}
               closeButtonLabel={t('remove', { label: item.label })}
-              onCloseClick={() => send({ type: 'clear', index })}
+              onCloseClick={() => send({ type: 'clear', revision: view.revision, index })}
             >
               {item.label}
             </Label>

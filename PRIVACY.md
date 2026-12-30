@@ -36,8 +36,9 @@ Your chosen agent may send data to a model provider or other connected services.
 
 ## Retention and your choices
 
-- The extension keeps up to 200,000 characters of terminal output in memory so you can reopen the panel. End the session to stop the agent and clear this buffer.
-- You can remove individual selections from the panel. Changing the active tab or its URL clears selections and revokes DevTools access. The extension keeps up to 100 console entries and 100 network entries in memory and clears them when the debugger disconnects.
+- The extension keeps terminal state and recent output in memory so you can reopen the panel. Ending the session stops the agent and clears this buffer.
+- The extension keeps each tab’s selections in memory. The panel and `get_selection` show only the active tab’s selections. You can remove individual items from the panel. Closing a tab or changing its URL clears that tab’s selections. Ending the session clears all selections.
+- DevTools stays connected across pages in the same active tab while the URL scheme, host and port stay the same. Access ends 15 minutes after approval or sooner if you switch tabs, leave that origin, disconnect the debugger or end the session. The extension keeps up to 100 console entries and 100 network entries in memory and clears them on disconnection.
 - You can change saved settings in the panel or remove the extension to clear its browser storage. The host in `~/.local/righthand/host`, its Native Messaging registration files and your workspaces remain on your computer after you remove the extension.
 - New workspaces under `~/.local/righthand/workspace/<id>` remain on disk until you remove them. Check for files you need before deleting a workspace. Changes to a directory you chose also persist.
 - Clearing local data does not delete copies already sent to an agent, provider or website. For access, correction or deletion of records held by those services, use their controls or contact them directly.

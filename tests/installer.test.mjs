@@ -7,6 +7,36 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { githubInstaller } from './github-install.mjs'
+
+test('Установка из GitHub сохраняет папку и откатывается при ошибке хоста', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'righthand-github-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, "Developer's home")
+  await mkdir(home)
+  const install = await githubInstaller(home)
+  const target = join(home, '.local/righthand/extension')
+  const panel = join(target, 'panel.js')
+  const failure = join(home, 'failure.sh')
+  await writeFile(failure, 'echo "Host failed" >&2; exit 1\n')
+  assert.throws(() => install(failure), /Host failed/)
+  await assert.rejects(access(target), { code: 'ENOENT' })
+  assert.ok(install().includes(target))
+  const original = await readFile(panel)
+  await writeFile(panel, 'previous build')
+  assert.throws(() => install(failure), /Host failed/)
+  assert.equal(await readFile(panel, 'utf8'), 'previous build')
+  const interrupted = join(home, 'interrupted.sh')
+  await writeFile(interrupted, 'kill -TERM "$PPID"\nexit 1\n')
+  assert.throws(() => install(interrupted))
+  assert.equal(await readFile(panel, 'utf8'), 'previous build')
+  await writeFile(interrupted, 'kill -TERM "$PPID"\nexit 0\n')
+  install(interrupted)
+  assert.deepEqual(await readFile(panel), original)
+  await rm(join(target, '.righthand'))
+  assert.throws(() => install(), /unknown installation/)
+  assert.deepEqual(await readFile(panel), original)
+})
 
 test('Установщик проверяет архив и привязывает готовый хост только к текущей копии', async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'righthand-install-')))

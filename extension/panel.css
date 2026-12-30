@@ -12,8 +12,7 @@ body.popup {
 .popup .panel {
   height: 560px;
 }
-.toolbar,
-.selection {
+.toolbar {
   padding: var(--g-spacing-2) var(--g-spacing-3);
 }
 .toolbar > svg {
@@ -75,11 +74,17 @@ body.popup {
   background-color: var(--g-color-base-background);
 }
 
+.selection,
 .attachments {
   flex-shrink: 0;
-  overflow-x: auto;
   padding: var(--g-spacing-1) var(--g-spacing-3) var(--g-spacing-2);
-  scrollbar-width: thin;
+}
+.attachments {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.attachments::-webkit-scrollbar {
+  display: none;
 }
 .attachment {
   flex: none;

@@ -1,30 +1,36 @@
-import { browser as chrome } from './api.js'
+import { browser as chrome, type Tab } from './api.js'
 import { t } from './i18n.js'
-let attached: number | undefined
-let expires = 0
+let grant: { tabId: number; origin: string; expires: number; attached: boolean } | undefined
+let connecting = false
 const logs: { console: string[]; network: string[] } = { console: [], network: [] }
-export function allowed(id: number) {
-  return attached === id && Date.now() < expires
+function webOrigin(tab: Tab) {
+  if (tab.url && /^https?:/.test(tab.url)) return new URL(tab.url).origin
+}
+function active(tabId: number) {
+  if (grant?.tabId === tabId && Date.now() < grant.expires) return grant
+}
+export function allowed(tab: Tab) {
+  const current = active(tab.id)
+  return current !== undefined && current.origin === webOrigin(tab)
 }
 function reset() {
-  attached = undefined
-  expires = 0
+  grant = undefined
   logs.console = []
   logs.network = []
 }
 export async function revoke() {
-  const tabId = attached
+  const previous = grant
   reset()
-  if (tabId !== undefined) await chrome.debugger.detach({ tabId }).catch(console.error)
+  if (previous?.attached) await chrome.debugger.detach({ tabId: previous.tabId }).catch(console.error)
 }
 chrome.debugger.onDetach.addListener(({ tabId }) => {
-  if (attached === tabId) reset()
+  if (grant?.tabId === tabId) reset()
 })
 chrome.alarms.onAlarm.addListener(({ name }) => {
-  if (name === 'revoke' && Date.now() >= expires) void revoke()
+  if (name === 'revoke' && grant && Date.now() >= grant.expires) void revoke()
 })
 chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
-  if (!allowed(tabId)) return
+  if (!active(tabId)?.attached || connecting) return
   if (method === 'Runtime.consoleAPICalled') {
     const args = params.args as Array<{ value?: unknown; description?: string }>
     logs.console.push(
@@ -42,37 +48,46 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
   if (logs.network.length > 100) logs.network.shift()
   if (logs.console.length > 100) logs.console.shift()
 })
-let connecting = false
-export async function enable(tabId: number, valid: (url?: string) => boolean) {
+export async function enable(tab: Tab) {
   if (connecting) throw Error(t('devtoolsConnecting'))
+  const origin = webOrigin(tab)
+  if (!origin) throw Error(t('openPage'))
+  const tabId = tab.id
   connecting = true
+  const previous = revoke()
+  const current = { tabId, origin, expires: Date.now() + 15 * 60 * 1000, attached: false }
+  grant = current
   try {
-    await revoke()
+    await previous
+    if (grant !== current) throw Error(t('sessionChanged'))
     await chrome.debugger.attach({ tabId }, '1.3')
-    attached = tabId
-    const deadline = Date.now() + 15 * 60 * 1000
-    await chrome.alarms.create('revoke', { when: deadline })
+    if (grant !== current) {
+      await chrome.debugger.detach({ tabId })
+      throw Error(t('sessionChanged'))
+    }
+    current.attached = true
+    await chrome.alarms.create('revoke', { when: current.expires })
     await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable')
     await chrome.debugger.sendCommand({ tabId }, 'Network.enable')
     const actual = await chrome.tabs.get(tabId)
-    if (attached !== tabId || !valid(actual.url)) throw Error(t('sessionChanged'))
-    expires = deadline
+    if (grant !== current || !actual.active || !allowed(actual)) throw Error(t('sessionChanged'))
   } catch (e) {
-    await revoke()
+    if (grant === current) await revoke()
     throw e
   } finally {
     connecting = false
   }
 }
 export async function inspect(
-  tabId: number,
+  tab: Tab,
   action: 'console' | 'network' | 'evaluate',
   expression?: string,
 ) {
-  if (!allowed(tabId)) throw Error(t('devtoolsExpired'))
+  if (connecting) throw Error(t('devtoolsConnecting'))
+  if (!allowed(tab)) throw Error(t('devtoolsExpired'))
   if (action !== 'evaluate') return logs[action].join('\n') || t('recording')
   return JSON.stringify(
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+    await chrome.debugger.sendCommand({ tabId: tab.id }, 'Runtime.evaluate', {
       expression,
       returnByValue: true,
       timeout: 5000,

@@ -1,19 +1,25 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
+import { githubInstaller } from './github-install.mjs'
 
-test('Первое подключение, отказ для чужого ID и восстановление через команду панели', async (t) => {
-  const home = await mkdtemp(join(tmpdir(), 'righthand-browser-'))
-  const dir = resolve('dist/extension')
+async function openExtension(t, install) {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'righthand-browser-')))
+  let ctx
+  t.after(async () => {
+    await ctx?.close()
+    await rm(home, { recursive: true, force: true })
+  })
+  const dir = install ? await install(home) : resolve('dist/extension')
   const profile = join(home, process.platform === 'darwin'
     ? 'Library/Application Support/Google/Chrome'
     : '.config/google-chrome')
-  const ctx = await chromium.launchPersistentContext(profile, {
+  ctx = await chromium.launchPersistentContext(profile, {
     env: { ...process.env, HOME: home },
     locale: 'en-US',
     headless: true,
@@ -21,16 +27,31 @@ test('Первое подключение, отказ для чужого ID и 
     executablePath: process.env.CHROMIUM_PATH,
     args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
   })
-  t.after(async () => {
-    await ctx.close()
-    await rm(home, { recursive: true, force: true })
-  })
   const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
   const id = new URL(worker.url()).hostname
   const panel = await ctx.newPage()
   panel.setDefaultTimeout(6000)
   await panel.setViewportSize({ width: 340, height: 620 })
   await panel.goto('chrome-extension://' + id + '/panel.html', { waitUntil: 'domcontentloaded' })
+  return { home, profile, ctx, id, panel }
+}
+
+test('Chrome подключается к хосту сразу после установки из GitHub', async (t) => {
+  const { profile, id, panel } = await openExtension(t, async (home) => {
+    await writeFile(join(home, 'codex'), '#!/bin/sh\necho RightHand-GitHub-CLI\nread value\n', { mode: 0o700 })
+    const install = await githubInstaller(home)
+    install()
+    return join(home, '.local/righthand/extension')
+  })
+  const manifest = join(profile, 'NativeMessagingHosts/dev.righthand.host.json')
+  const registration = JSON.parse(await readFile(manifest, 'utf8'))
+  assert.deepEqual(registration.allowed_origins, ['chrome-extension://' + id + '/'])
+  await panel.locator('#start').click()
+  await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-GitHub-CLI' }).waitFor()
+})
+
+test('Первое подключение, отказ для чужого ID и восстановление через команду панели', async (t) => {
+  const { home, profile, ctx, id, panel } = await openExtension(t)
   await panel.getByText('Connect your computer').waitFor()
   assert.equal(await panel.locator('#agent').count(), 0)
   assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth), 340)
@@ -65,7 +86,21 @@ test('Первое подключение, отказ для чужого ID и 
   assert.equal(command, await panel.locator('code').textContent())
   const other = await ctx.newPage()
   await other.bringToFront()
-  await writeFile(join(home, 'codex'), '#!/bin/sh\necho RightHand-test-CLI\nread value\n', { mode: 0o700 })
+  const beforeReload = '\x1b[?0uone\x1b[13;2utwo'
+  const afterReload = beforeReload + '\x1b[13;9u\x1b[13;2u\r'
+  await writeFile(
+    join(home, 'codex'),
+    [
+      '#!/bin/sh',
+      'stty raw -echo',
+      'printf "\\033[?u\\033[>1u\\033[>3u\\033[?1049h\\033[>1u"',
+      'printf "%220000s\\033[2J\\033[HRightHand-test-CLI\\r\\n" x',
+      `dd bs=1 count=${afterReload.length} > "$HOME/keys" 2>/dev/null`,
+      'printf "\\033[?1049l\\033[<u\\033[?u"',
+      'cat >> "$HOME/keys"',
+    ].join('\n') + '\n',
+    { mode: 0o700 },
+  )
   const shell = process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh'
   execFileSync(shell, ['-f', '-c', command], {
     cwd: home,
@@ -74,7 +109,35 @@ test('Первое подключение, отказ для чужого ID и 
   })
   await panel.bringToFront()
   await panel.locator('#start').click()
-  await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-test-CLI' }).waitFor()
+  const rows = panel.locator('.xterm-rows')
+  await rows.filter({ hasText: 'RightHand-test-CLI' }).waitFor()
+  await t.test('CLI сохраняет режим клавиатуры после длинного вывода и переподключения', async (t) => {
+    const keys = () => readFile(join(home, 'keys'), 'utf8')
+    await panel.locator('.xterm-helper-textarea').focus()
+    await panel.keyboard.type('one')
+    await panel.keyboard.press('Shift+Enter')
+    await panel.keyboard.type('two')
+    await t.waitFor(async () => assert.equal(await keys(), beforeReload))
+    await t.waitFor(async () => {
+      const length = await panel.evaluate(() => new Promise((resolve) => {
+        const port = chrome.runtime.connect({ name: 'panel' })
+        port.onMessage.addListener((message) => {
+          if (message.type !== 'replay') return
+          port.disconnect()
+          resolve(message.data.length)
+        })
+      }))
+      assert.ok(length < 200000)
+    })
+    await panel.reload({ waitUntil: 'domcontentloaded' })
+    await rows.filter({ hasText: 'RightHand-test-CLI' }).waitFor()
+    await panel.locator('.xterm-helper-textarea').focus()
+    await panel.keyboard.press('Meta+Enter')
+    await panel.keyboard.press('Shift+Enter')
+    await panel.keyboard.press('Enter')
+    // The CLI has returned to the normal screen and popped the nested mode.
+    await t.waitFor(async () => assert.equal(await keys(), afterReload + '\x1b[?1u'))
+  })
 })
 
 for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
@@ -116,7 +179,7 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
           },
         },
         disconnect() {},
-        onDisconnect: { addListener() {} },
+        onDisconnect: { addListener(fn) { self.disconnectHost = fn } },
         postMessage(m) {
           if (m.type === 'input') self.lastInput = m.data
           if (m.type === 'start') {
@@ -209,27 +272,36 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     await panel.keyboard.press('Escape')
     await picking.waitFor({ state: 'hidden' })
     assert.equal(await worker.evaluate(() => self.lastInput), undefined)
+    const attachments = panel.locator('.attachments')
+    const terminal = panel.getByRole('main')
     await panel.locator('#pick').click()
     await picking.waitFor()
+    const pickerBounds = await panel.locator('.selection').boundingBox()
+    const terminalBounds = await terminal.boundingBox()
     await tab.locator('h1').click()
     await tab.locator('a').click()
     await tab.keyboard.press('Enter')
-    await panel.locator('.attachments').waitFor()
+    await attachments.waitFor()
+    assert.deepEqual(await attachments.boundingBox(), pickerBounds)
+    assert.deepEqual(await terminal.boundingBox(), terminalBounds)
     assert.equal(tab.url(), 'https://rh.test/')
     assert.deepEqual(
       JSON.parse((await tool('selection')).text).map((item) => item.label),
       ['Build log', 'Open log'],
     )
-    assert.doesNotMatch(await panel.locator('.attachments').innerText(), /selector/)
-    const tags = panel.locator('.attachments').getByRole('button')
+    assert.doesNotMatch(await attachments.innerText(), /selector/)
+    const tags = attachments.getByRole('button')
     assert.equal(await tags.count(), 2)
     assert.equal((await tags.first().boundingBox()).y, (await tags.last().boundingBox()).y)
     await panel.getByRole('button', { name: ru ? 'Убрать Build log' : 'Remove Build log' }).click()
     await panel.locator('#pick').click()
     await picking.waitFor()
+    assert.equal(await attachments.count(), 0)
+    assert.deepEqual(await terminal.boundingBox(), terminalBounds)
     await tab.locator('h1').click()
     await tab.keyboard.press('Escape')
     await picking.waitFor({ state: 'hidden' })
+    assert.deepEqual(await terminal.boundingBox(), terminalBounds)
     assert.deepEqual(
       JSON.parse((await tool('selection')).text).map((item) => item.selector),
       ['#open'],
@@ -271,22 +343,51 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     assert.ok((await pendingClick).error)
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(JSON.parse((await tool('read')).text).text, 'error 42')
-    assert.equal((await tool('selection')).text, ru ? 'Ничего не выбрано' : 'Nothing selected')
+    const emptySelection = ru ? 'Ничего не выбрано' : 'Nothing selected'
+    assert.equal((await tool('selection')).text, emptySelection)
+    assert.equal(await attachments.count(), 0)
     assert.equal(tab.url(), 'https://rh.test/')
+    await panel.locator('#pick').click()
+    await picking.waitFor()
+    await other.locator('p').click()
+    await panel.locator('.selection').getByRole('button', { name: ru ? 'Готово' : 'Done' }).click()
+    await attachments.filter({ hasText: 'error 42' }).waitFor()
+    const selectedLabels = async () => JSON.parse((await tool('selection')).text).map((item) => item.label)
+    await tab.bringToFront()
+    await attachments.filter({ hasText: 'Open log' }).waitFor()
+    assert.deepEqual(await selectedLabels(), ['Open log'])
+    await other.bringToFront()
+    await attachments.filter({ hasText: 'error 42' }).waitFor()
+    assert.deepEqual(await selectedLabels(), ['error 42'])
+    await tab.bringToFront()
+    await attachments.filter({ hasText: 'Open log' }).waitFor()
+    await other.goto(tab.url())
+    await other.goto('https://rh.test/two')
+    await other.bringToFront()
+    assert.equal((await tool('selection')).text, emptySelection)
+    await attachments.waitFor({ state: 'hidden' })
+    await other.goto(tab.url())
+    assert.equal((await tool('selection')).text, emptySelection)
     await other.close()
     await tab.bringToFront()
     await panel.locator('#title').filter({ hasText: 'Build' }).waitFor()
     await panel.locator('.toolbar > img').waitFor()
+    await attachments.filter({ hasText: 'Open log' }).waitFor()
+    assert.deepEqual(await selectedLabels(), ['Open log'])
     const cancelled = tool('click', '#open')
     await dialog.waitFor()
+    await panel.locator('.xterm-helper-textarea').focus()
     await panel.keyboard.press('Escape')
-    assert.ok((await cancelled).error)
     await dialog.waitFor({ state: 'hidden' })
+    assert.ok((await cancelled).error)
+    assert.equal(await worker.evaluate(() => self.lastInput), undefined)
     const click = tool('click', '#open')
     await panel.locator('#allow').click()
     const res = await click
     await tab.waitForURL('**/two', { timeout: 3000 })
     const after = await tool('read')
+    assert.equal((await tool('selection')).text, emptySelection)
+    await attachments.waitFor({ state: 'hidden' })
     await panel.reload({ waitUntil: 'domcontentloaded' })
     await panel.locator('.xterm').waitFor()
     assert.equal(JSON.parse(before.text).controls[0].selector, '#open')
@@ -325,16 +426,106 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     const secondClick = tool('click', 'p')
     await panel.locator('#deny').click()
     assert.ok((await secondClick).error)
+    const [tabId, approvedAt] = await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      const now = Date.now()
+      Date.now = () => now
+      return [tab.id, now]
+    })
     const evaluate = tool('evaluate', 'document.title')
+    await panel.locator('#request').filter({ hasText: 'https://rh.test' }).waitFor()
     await panel.locator('#allow').click()
     assert.equal(JSON.parse((await evaluate).text).result.value, 'Details')
-    await worker.evaluate(() => {
-      const now = Date.now()
-      Date.now = () => now + 960000
+    const deadline = () => worker.evaluate(async () => (await chrome.alarms.get('revoke')).scheduledTime)
+    const expires = await deadline()
+    assert.equal(expires, approvedAt + 15 * 60 * 1000)
+    const attachedUrl = (id = tabId) => worker.evaluate(async (tabId) => {
+      const result = await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+        expression: 'location.href',
+      })
+      return result.result.value
+    }, id)
+    const waitForDetach = (id = tabId) => t.waitFor(() => assert.rejects(attachedUrl(id), /not attached/i))
+    await worker.evaluate((time) => { Date.now = () => time }, expires - 60000)
+    await tab.evaluate(() => {
+      console.log('before navigation')
+      history.pushState(null, '', '/items?sort=price#reviews')
+      document.title = 'Items'
     })
+    await panel.locator('#title').filter({ hasText: 'Items' }).waitFor()
+    assert.equal(await attachedUrl(), tab.url())
+    await tab.goto('https://rh.test/two')
+    await panel.locator('#title').filter({ hasText: 'Details' }).waitFor()
+    assert.equal(await attachedUrl(), tab.url())
+    assert.equal(JSON.parse((await tool('evaluate', 'document.title')).text).result.value, 'Details')
+    assert.match((await tool('console')).text, /before navigation/)
+    assert.equal(await deadline(), expires)
+    await worker.evaluate(async ({ expires, approvedAt }) => {
+      Date.now = () => expires
+      await chrome.alarms.create('revoke', { when: approvedAt })
+    }, { expires, approvedAt })
+    await waitForDetach()
     const second = tool('evaluate', 'document.title')
+    await panel.locator('#allow').click()
+    assert.equal(JSON.parse((await second).text).result.value, 'Details')
+    await ctx.route('https://rh.test:8443/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<title>Other port</title>' }),
+    )
+    await tab.goto('https://rh.test:8443/')
+    await panel.locator('#title').filter({ hasText: 'Other port' }).waitFor()
+    await waitForDetach()
+    const differentOrigin = tool('evaluate', 'document.title')
+    await panel.locator('#request').filter({ hasText: 'rh.test:8443' }).waitFor()
     await panel.locator('#deny').click()
-    assert.ok((await second).error)
+    assert.ok((await differentOrigin).error)
+    await dialog.waitFor({ state: 'hidden' })
+    await tab.goto('https://rh.test/two')
+
+    const duplicate = await ctx.newPage()
+    await duplicate.goto(tab.url())
+    await duplicate.evaluate(() => {
+      document.title = 'Another log'
+      document.querySelector('p').textContent = 'error 99'
+    })
+    const duplicateId = await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      return tab.id
+    })
+    const freshLogs = tool('console')
+    await panel.locator('#allow').click()
+    assert.doesNotMatch((await freshLogs).text, /before navigation/)
+    await tab.bringToFront()
+    await duplicate.bringToFront()
+    await waitForDetach(duplicateId)
+    for (const reason of ['exit', 'disconnect']) {
+      for (const target of [tab, duplicate]) {
+        await target.bringToFront()
+        await panel.locator('#title').filter({ hasText: await target.title() }).waitFor()
+        assert.equal((await tool('selection')).text, emptySelection)
+        await panel.locator('#pick').click()
+        await picking.waitFor()
+        await target.locator('p').click()
+        await target.keyboard.press('Enter')
+        await attachments.waitFor()
+        assert.deepEqual(await selectedLabels(), [await target.locator('p').innerText()])
+      }
+      const inspect = tool('evaluate', 'document.title')
+      await panel.locator('#allow').click()
+      assert.equal(JSON.parse((await inspect).text).result.value, 'Another log')
+      await worker.evaluate((reason) => {
+        if (reason === 'exit') self.receive({ type: 'exit', code: 0 })
+        else self.disconnectHost()
+      }, reason)
+      await waitForDetach(duplicateId)
+      await attachments.waitFor({ state: 'hidden' })
+      await tab.bringToFront()
+      await panel.locator('#title').filter({ hasText: 'Details' }).waitFor()
+      assert.equal(await attachments.count(), 0)
+      if (reason === 'exit') {
+        await panel.locator('#start').click()
+        await panel.locator('.xterm').waitFor()
+      }
+    }
     assert.deepEqual(errors, [])
   })
 }

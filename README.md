@@ -9,29 +9,35 @@
 
 RightHand launches **Codex, Claude Code, Pi or OpenCode** from your computer and opens the agent’s **native terminal UI (TUI)** in the browser’s side panel. You keep your login, settings, commands and shortcuts. No extra chat interface to learn.
 
-Ask about the page, compare selected passages or follow a link. When you switch tabs, your agent follows you.
-
-![Illustrative demo of Codex in the RightHand side panel explaining an error in the build log on the left](docs/righthand.png)
+Ask about the page, compare selected passages or follow a link. When you switch tabs, your agent follows you. Each tab keeps its own selections until you navigate away or end the session.
 
 ## Installation
 
-RightHand supports macOS and Linux (glibc) on x64 and ARM64. Make sure your agent (`codex`, `claude`, `pi` or `opencode`) is configured and on your terminal's `PATH`.
+Run this in the terminal where you use your agent. The [installer](install.sh) downloads both the extension and the local host from GitHub Releases. No npm or sudo required.
 
-1. Install RightHand from the **Chrome Web Store** when available, or [load the GitHub release](#install-from-github).
-2. Open RightHand. If prompted, copy the command from the panel and run it in the terminal where you use your agent.
-3. Return to the panel. RightHand checks the connection automatically. You can also click **Check connection**.
+```sh
+curl -fsSL --proto '=https' https://raw.githubusercontent.com/grigory51/RightHand/main/install.sh | sh
+```
 
-The command installs the local host and its own copy of Node.js in `~/.local/righthand/host`. It requires no source checkout, npm or sudo. The browser starts the host automatically.
+1. Open `chrome://extensions` in Google Chrome or `browser://extensions` in Yandex Browser.
+2. Enable **Developer mode** and click **Load unpacked**.
+3. Select `~/.local/righthand/extension`. Press **⌘⇧G** on macOS or **Ctrl+L** on Linux and paste the full path printed by the installer.
 
-### Install from GitHub
+**To update**, run the same command and click **Reload** on RightHand.
 
-[Download RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip) and extract it to a permanent folder. Open `chrome://extensions` or `browser://extensions`, enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`. Continue with step 2 above.
+Requires macOS or Linux (glibc) on ARM64 or x64, your CLI agent on `PATH`, `curl`, `unzip`, `tar` and either `shasum` (macOS) or `sha256sum` (Linux).
 
-Keep the same folder when updating. Loading the extension from a different folder changes its ID. Run the new command from the panel to reconnect. Only the most recently registered ID can access the host in Chrome and Yandex Browser.
+### Install from ZIP
+
+[Download RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip). Extract it to a permanent folder and select that folder with **Load unpacked**. Open RightHand and copy the command from the panel. Run it in the terminal where you use your agent, then return to the panel. RightHand connects automatically.
+
+Moving the folder changes the extension ID. Load the new folder and run the command from its panel to reconnect. Only the most recently registered ID can use the host.
 
 ## Try it
 
 Open a website, click RightHand, choose an agent and click **Start**. Ask “What’s this page about?” Or use the crosshair to select two passages, click **Done** and ask “How do these compare?”
+
+![Illustrative demo of Codex in the RightHand side panel explaining an error in the build log on the left](docs/righthand.png)
 
 **Your agent may send page content to its model provider.** Closing the panel keeps the session running. Click **End session** to stop the agent.
 

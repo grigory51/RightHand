@@ -55,7 +55,7 @@
   "allowScreenshots": "Enable screenshots in RightHand settings.",
   "screenshotsRevoked": "Screenshot permission was revoked.",
   "sessionEnded": "Session ended",
-  "allowDevtools": "Allow DevTools for {{site}} for 15 minutes? The agent will be able to read console and network events and run JavaScript.",
+  "allowDevtools": "Allow DevTools on {{site}} in this tab for up to 15 minutes? The agent can read console messages and network events and run JavaScript. Switching tabs or leaving this site ends access.",
   "invalidUrl": "Enter an HTTP(S) URL without credentials",
   "clickPrompt": "Click {{target}} on {{site}}?",
   "webPrompt": "Call WebMCP tool {{target}} on {{site}}?",
