@@ -1,9 +1,8 @@
-# RightHand
-
-**Your local coding agent, right in your browser.**
+# ![RightHand — Your go-to agent, right in your browser](docs/righthand-banner.png)
 
 [![Latest release](https://img.shields.io/github/v/release/grigory51/RightHand?label=release)](https://github.com/grigory51/RightHand/releases/latest)
 [![CI and Release](https://github.com/grigory51/RightHand/actions/workflows/ci.yml/badge.svg)](https://github.com/grigory51/RightHand/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-ffc15c)](LICENSE)
 ![macOS and Linux](https://img.shields.io/badge/macOS_%C2%B7_Linux-343b44)
 ![Chrome and Yandex Browser](https://img.shields.io/badge/Chrome_%C2%B7_Yandex_Browser-24776c)
 

@@ -27,7 +27,11 @@ async function pack() {
       if (!license.includes('Copyright Node.js contributors')) throw Error('Invalid Node.js license')
     }
     await writeFile(join(stage, 'LICENSE.node'), license)
-    await writeFile(join(stage, 'package.json'), JSON.stringify({ type: 'module', version: pkg.version }))
+    await copyFile('LICENSE', join(stage, 'LICENSE'))
+    await writeFile(
+      join(stage, 'package.json'),
+      JSON.stringify({ type: 'module', version: pkg.version, license: pkg.license }),
+    )
     await copyFile('host/register.mjs', join(stage, 'register.mjs'))
     for (const file of ['native.js', 'mcp.js', 'pi.js', 'instructions.md', 'NOTICE.txt'])
       await copyFile(join('dist/host', file), join(stage, file))

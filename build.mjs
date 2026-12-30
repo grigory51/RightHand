@@ -13,6 +13,7 @@ const manifest = { ...template, version: pkg.version, homepage_url: pkg.homepage
 const local = process.argv.includes('--local')
 
 await mkdir('dist/extension/fonts', { recursive: true })
+await copyFile('LICENSE', 'dist/extension/LICENSE')
 await copyFile('node_modules/@fontsource/inter/LICENSE', 'dist/extension/fonts/LICENSE')
 await copyFile('extension/panel.html', 'dist/extension/panel.html')
 await writeFile('dist/extension/manifest.json', JSON.stringify(manifest, null, 2) + '\n')
@@ -43,6 +44,7 @@ if (!local) {
   const stage = await mkdtemp(join(tmpdir(), 'righthand-store-'))
   try {
     for (const file of [
+      'LICENSE',
       'panel.html',
       'panel.js',
       'panel.css',

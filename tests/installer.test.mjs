@@ -22,6 +22,10 @@ test('Установка из GitHub сохраняет папку и откат
   assert.throws(() => install(failure), /Host failed/)
   await assert.rejects(access(target), { code: 'ENOENT' })
   assert.ok(install().includes(target))
+  const license = await readFile('LICENSE', 'utf8')
+  for (const dir of ['extension', 'host']) {
+    assert.equal(await readFile(join(home, '.local/righthand', dir, 'LICENSE'), 'utf8'), license)
+  }
   const original = await readFile(panel)
   await writeFile(panel, 'previous build')
   assert.throws(() => install(failure), /Host failed/)

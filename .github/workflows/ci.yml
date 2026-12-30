@@ -81,6 +81,7 @@ jobs:
             exit 1
           fi
           unzip -tq dist/RightHand.zip
+          unzip -p dist/RightHand.zip LICENSE | cmp - LICENSE
           unzip -p dist/RightHand.zip manifest.json | jq -e --arg version "$version" '
             .manifest_version == 3 and .version == $version and (has("key") | not)'
           unzip -p dist/RightHand.zip panel.js > "$RUNNER_TEMP/panel.js"
@@ -92,7 +93,7 @@ jobs:
             split("\n") - [""] |
             (["manifest.json", "worker.js", "panel.html", "panel.js", "panel.css", "icons/128.png",
               "_locales/ru/messages.json", "_locales/en/messages.json"] - . == []) and
-            all(test("^(manifest[.]json|worker[.]js|panel[.](html|js|css)|(fonts|icons|_locales)/.*)$"))'
+            all(test("^(LICENSE|manifest[.]json|worker[.]js|panel[.](html|js|css)|(fonts|icons|_locales)/.*)$"))'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: dist/RightHand.zip
