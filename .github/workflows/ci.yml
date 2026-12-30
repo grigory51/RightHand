@@ -1,4 +1,4 @@
-name: Build extension
+name: CI and Release
 
 on:
   push:
@@ -53,7 +53,7 @@ jobs:
           BUILD_COMMIT: ${{ steps.checkout.outputs.commit }}
         run: |
           for _ in {1..90}; do
-            result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow chrome-web-store.yml \
+            result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
               --branch main --commit "$BUILD_COMMIT" --event push --limit 1 \
               --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
             case "$result" in

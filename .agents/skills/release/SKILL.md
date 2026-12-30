@@ -34,7 +34,7 @@ VERSION=$(git describe --exact-match --match 'v[0-9]*' HEAD)
 В течение 20 минут проверяй раз в 20 секунд статус запуска по тегу и наличие опубликованного ZIP. Сборка main не подтверждает выпуск.
 
 ```bash
-gh run list --workflow chrome-web-store.yml --event push --branch "$VERSION" --limit 1 \
+gh run list --workflow ci.yml --event push --branch "$VERSION" --limit 1 \
   --json databaseId,headSha,status,conclusion,url
 gh release view "$VERSION" --json isDraft,assets,url \
   --jq 'select(.isDraft == false and any(.assets[]; .name == "RightHand.zip")) | .url'
