@@ -10,14 +10,16 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  check:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      # The tag pushed by make release waits for this exact version commit.
+      group: ${{ github.workflow }}-main-${{ startsWith(github.event.head_commit.message, 'Release RightHand ') && github.sha || 'latest' }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    outputs:
-      commit: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -25,7 +27,49 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: node --test tests/release.test.mjs
+      - run: sh -n install.sh
+      - run: npm rebuild node-pty
+      - run: node build.mjs --local && node host/build.mjs
+      - run: node --test tests/host.test.mjs tests/release.test.mjs
+
+  build:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+      - name: Wait for main checks on the tagged commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_COMMIT: ${{ steps.checkout.outputs.commit }}
+        run: |
+          for _ in {1..90}; do
+            result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow chrome-web-store.yml \
+              --branch main --commit "$BUILD_COMMIT" --event push --limit 1 \
+              --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+            case "$result" in
+              "completed success") exit 0 ;;
+              "completed "*) echo "::error::main checks for $BUILD_COMMIT ended with $result"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for main checks for $BUILD_COMMIT"
+          exit 1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - if: github.event_name == 'workflow_dispatch'
+        run: npm run check && node --test tests/release.test.mjs
       - run: npm run build
       - name: Verify the extension package
         shell: bash
@@ -56,6 +100,7 @@ jobs:
           if-no-files-found: error
 
   host:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
