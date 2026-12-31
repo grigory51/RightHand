@@ -12,7 +12,8 @@ export default function activate(pi: {
 }) {
   for (const tool of tools) {
     pi.registerTool({
-      name: 'righthand_' + tool.name,
+      // Pi forwards the name to model providers that disallow dots in function names.
+      name: 'righthand_' + tool.name.replaceAll('.', '_'),
       label: 'RightHand · ' + tool.name,
       description: tool.description,
       parameters: z.toJSONSchema(tool.inputSchema, { target: 'draft-7', io: 'input' }),

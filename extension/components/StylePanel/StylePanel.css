@@ -1,0 +1,35 @@
+.style-panel {
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 var(--g-spacing-3) var(--g-spacing-3);
+  max-height: 48dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.style-panel__name {
+  min-width: 0;
+  flex: 1;
+}
+label.style-panel__name {
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+}
+.style-panel__actions {
+  flex-wrap: wrap;
+}
+.style-panel__save {
+  flex: 1;
+}
+@media (min-width: 40rem) {
+  .style-panel:has(.style-panel__heading) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .style-panel__actions {
+    min-width: 18rem;
+  }
+  .style-panel > :not(.style-panel__heading, .style-panel__actions) {
+    grid-column: 1 / -1;
+  }
+}

@@ -1,0 +1,15 @@
+.style-export__url {
+  min-width: 0;
+}
+.style-export__code {
+  margin: 0;
+  max-height: 8em;
+  overflow: auto;
+  font-family: var(--g-font-family-monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--g-spacing-2);
+  background: var(--g-color-base-generic);
+  border-radius: var(--g-border-radius-m);
+  user-select: all;
+}

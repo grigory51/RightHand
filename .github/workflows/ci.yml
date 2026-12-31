@@ -30,7 +30,7 @@ jobs:
       - run: sh -n install.sh
       - run: npm rebuild node-pty
       - run: node build.mjs --local && node host/build.mjs
-      - run: node --test tests/host.test.mjs tests/release.test.mjs
+      - run: node --test tests/host.test.mjs tests/styles.test.mjs tests/release.test.mjs
 
   build:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'

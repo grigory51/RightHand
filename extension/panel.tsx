@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import {
   Alert,
   Button,
-  Card,
+  Divider,
   Label,
   Link,
   Flex,
@@ -21,6 +21,7 @@ import {
   ArrowRight,
   ArrowRotateRight,
   ArrowUpRightFromSquare,
+  Brush,
   CircleStop,
   Folder,
   Gear,
@@ -36,6 +37,7 @@ import { setBrowserLanguage, t } from './i18n.js'
 import { HostSetup } from './components/HostSetup/HostSetup.js'
 import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
 import { WebMcpBadge } from './components/WebMcpBadge/WebMcpBadge.js'
+import { StylePanel } from './components/StylePanel/StylePanel.js'
 import { agents as catalog, agentNames, type Agent } from '../protocol.js'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
@@ -49,10 +51,17 @@ configure({ lang })
 const popup = location.search === '?popup'
 document.body.classList.toggle('popup', popup)
 
-const settingsLabels: Record<Exclude<keyof Settings, 'confirmations'>, string> = {
+type Setting = Exclude<keyof Settings, 'confirmations'> | keyof Settings['confirmations']
+const settingsLabels: Record<Setting, string> = {
   tabs: t('tabs'),
   screenshots: t('screenshots'),
   popup: t('popup'),
+  click: t('beforeClick'),
+  web_call: t('beforeWebCall'),
+}
+
+function settingValue(settings: Settings, key: Setting) {
+  return key === 'click' || key === 'web_call' ? settings.confirmations[key] : settings[key]
 }
 
 function TabIcon({ src }: { src?: string }) {
@@ -75,11 +84,16 @@ function Panel() {
   const send = (message: UI) => connection.current?.postMessage(message)
   const [view, setView] = useState<Extract<View, { type: 'view' }>>()
   const [agents, setAgents] = useState<Agent[]>()
+  const [styleSupport, setStyleSupport] = useState<boolean>()
+  const [stylePane, setStylePane] = useState<{ revision: number; hiddenDraft?: string }>()
+  const [styleAction, setStyleAction] = useState<Extract<UI, { type: 'style' }> & {
+    done?: boolean; error?: string
+  }>()
   const [agent, setAgent] = useState<Agent>()
   const [cwd, setCwd] = useState('')
   const [session, setSession] = useState<Session>()
   const [dialog, setDialog] = useState<'settings' | 'stop'>()
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>()
+  const [notice, setNotice] = useState<string>()
   const [starting, setStarting] = useState(false)
   const [installCheck, setInstallCheck] = useState<'pending' | 'done'>()
   const [disconnected, setDisconnected] = useState(false)
@@ -88,10 +102,17 @@ function Panel() {
     checking: boolean
     checkedAt?: string
   }>()
-  const [saving, setSaving] = useState<keyof typeof settingsLabels | keyof Settings['confirmations']>()
+  const [saving, setSaving] = useState<{ key: Setting; checked: boolean }>()
   const terminalHost = useRef<HTMLElement>(null)
   const terminal = useRef<Terminal | null>(null)
   const permission = view?.permission
+  const draft = view?.styles?.draft
+  const draftKey = draft?.requested ?? draft?.id
+  const styleOpen = !!view && (draft
+    ? stylePane?.hiddenDraft !== draftKey
+    : stylePane?.revision === view.revision && !stylePane.hiddenDraft)
+  const styleRequest = styleAction?.revision === view?.revision && (!draft || styleAction?.id === draft.id)
+    ? styleAction : undefined
 
   useLayoutEffect(() => {
     if (disconnected) return
@@ -108,26 +129,34 @@ function Panel() {
       setStarting(false)
       setInstallCheck(undefined)
       setDialog(undefined)
+      setStyleAction(undefined)
     }
     port.onMessage.addListener((message) => {
       switch (message.type) {
         case 'view':
           setView(message)
-          setSaving(undefined)
+          setSaving((pending) => pending && settingValue(message.settings, pending.key) !== pending.checked
+            ? pending : undefined)
           if (message.permission) setDialog(undefined)
           break
         case 'agents':
           setHostFailure(undefined)
+          setStyleSupport(!!message.styles)
           setAgents(message.agents)
           setInstallCheck((state) => (state === 'pending' ? 'done' : undefined))
           setAgent((old) => old ?? message.agents[0] ?? agentNames[0])
           setNotice(undefined)
+          break
+        case 'styleResult':
+          setStyleAction((previous) => previous?.requestId === message.requestId
+            ? { ...previous, done: true, error: message.error } : previous)
           break
         case 'hostDisconnected':
           if (terminal.current) stop()
           setStarting(false)
           setInstallCheck(undefined)
           setAgents(undefined)
+          setStyleSupport(undefined)
           setNotice(undefined)
           setHostFailure((prev) => ({
             reason: message.reason,
@@ -140,11 +169,11 @@ function Panel() {
           setInstallCheck(undefined)
           setHostFailure((prev) => prev?.checking ? { ...prev, checking: false } : prev)
           setSaving(undefined)
-          setNotice({ text: message.error, error: true })
+          setNotice(message.error)
           break
         case 'exit':
           stop()
-          setNotice({ text: t('sessionExit', { code: message.code }), error: message.code !== 0 })
+          setNotice(message.code === 0 ? undefined : t('sessionExit', { code: message.code }))
           break
         case 'started': {
           stop()
@@ -196,6 +225,7 @@ function Panel() {
       stop()
       setHostFailure((prev) => prev && { ...prev, checking: false })
       setView(undefined)
+      setSaving(undefined)
       setAgents([])
       connection.current = null
       setDisconnected(true)
@@ -241,7 +271,30 @@ function Panel() {
     if (permission) send({ type: 'deny', id: permission.id })
     else setDialog(undefined)
   }
-  const problem = disconnected && !hostFailure ? t('disconnected') : view?.toolError || notice?.text
+  const settingsOpen = !permission && dialog === 'settings'
+  function setting(key: Setting) {
+    if (!view) return
+    const confirmation = key === 'click' || key === 'web_call'
+    const id = confirmation ? 'confirm-' + key : key
+    return (
+      <Flex className="setting" alignItems="center" gap="spacing-3">
+        <label htmlFor={id}>{settingsLabels[key]}</label>
+        <Switch
+          id={id}
+          size="s"
+          loading={saving?.key === key}
+          disabled={!!saving}
+          checked={settingValue(view.settings, key)}
+          onUpdate={(checked) => {
+            setSaving({ key, checked })
+            const change = confirmation ? { confirmations: { [key]: checked } } : { [key]: checked }
+            send({ type: 'settings', change })
+          }}
+        />
+      </Flex>
+    )
+  }
+  const problem = disconnected && !hostFailure ? t('disconnected') : view?.toolError?.text || notice
   return (
     <Flex className="panel" direction="column">
       <Flex className="toolbar" gap="spacing-1" alignItems="center">
@@ -250,6 +303,26 @@ function Panel() {
           {view?.title || t('currentTab')}
         </Text>
         {view?.webMcp && <WebMcpBadge key={view.revision} {...view.webMcp} />}
+        <Button
+          id="styles"
+          size="l"
+          view={draft || view?.styles?.saved.some((item) => item.enabled) ? 'outlined-success' : 'flat'}
+          title={t('styles')}
+          aria-label={t('styles')}
+          aria-expanded={styleOpen}
+          selected={styleOpen}
+          disabled={!view || view.picking}
+          onClick={() => {
+            if (!view) return
+            setStylePane(styleOpen && !draft ? undefined : {
+              revision: view.revision, hiddenDraft: styleOpen ? draftKey : undefined,
+            })
+            if (styleRequest?.done) setStyleAction(undefined)
+            terminal.current?.focus()
+          }}
+        >
+          <Icon data={Brush} />
+        </Button>
         <Button
           id="pick"
           view="flat"
@@ -315,9 +388,45 @@ function Panel() {
           ))}
         </Flex>
       )}
+      {view && !view.picking && styleOpen && (
+        <StylePanel
+          key={draft?.id ?? view.revision}
+          styles={view.styles}
+          supported={styleSupport}
+          running={!!session}
+          checking={installCheck === 'pending'}
+          onReconnect={() => {
+            setInstallCheck('pending')
+            send({ type: 'retry' })
+          }}
+          pending={styleRequest?.done ? undefined : styleRequest}
+          error={styleRequest?.error}
+          savedId={styleRequest?.done && !styleRequest.error && styleRequest.change.action === 'save'
+            ? styleRequest.id : undefined}
+          onChange={(id, change) => {
+            const request = {
+              type: 'style', id, change, requestId: crypto.randomUUID(), revision: view.revision,
+            } as const
+            if (change.action === 'save') setStylePane({ revision: view.revision })
+            if (change.action === 'discard') setStylePane(undefined)
+            setStyleAction(request)
+            send(request)
+            terminal.current?.focus()
+          }}
+        />
+      )}
       {problem && (
         <div className="notice" role="status">
-          <Alert theme={disconnected || view?.toolError || notice?.error ? 'danger' : 'info'} message={problem} />
+          <Alert
+            theme="danger"
+            size="s"
+            message={problem}
+            onClose={disconnected || !agents?.length ? undefined : () => {
+              if (view?.toolError) send({ type: 'dismissToolError', id: view.toolError.id })
+              else setNotice(undefined)
+              terminal.current?.focus()
+            }}
+          />
         </div>
       )}
       {!session && (
@@ -330,7 +439,7 @@ function Panel() {
           )}
           {hostFailure ? (
             <HostSetup {...hostFailure} onRetry={retryHost} />
-          ) : agents && agent && !disconnected && !(notice?.error && !agents.length) ? (
+          ) : agents && agent && !disconnected && !(notice && !agents.length) ? (
             <form
               onSubmit={(event) => {
                 event.preventDefault()
@@ -473,16 +582,21 @@ function Panel() {
           if (!open) close()
         }}
       >
-        <Flex className="modal-body" direction="column" gap="spacing-4">
-          <Flex alignItems="center" gap="spacing-2">
-            <Icon data={permission ? Shield : dialog === 'settings' ? Gear : CircleStop} size={20} />
-            <Text id="modal-heading" variant="header-1">
+        <Flex
+          className={settingsOpen ? 'modal-body settings' : 'modal-body'}
+          direction="column"
+          gap={settingsOpen ? 'spacing-3' : 'spacing-4'}
+        >
+          <Flex alignItems="center" gap="spacing-2" justifyContent={settingsOpen ? 'space-between' : 'flex-start'}>
+            {!settingsOpen && <Icon data={permission ? Shield : CircleStop} size={20} />}
+            <Text id="modal-heading" variant={settingsOpen ? 'subheader-3' : 'header-1'}>
               {permission
                 ? t('confirmAction')
                 : dialog === 'settings'
                   ? t('settings')
                   : t('confirmStop')}
             </Text>
+            {settingsOpen && <Button id="done" size="m" view="flat-action" onClick={close}>{t('done')}</Button>}
           </Flex>
           {permission ? (
             <>
@@ -504,52 +618,21 @@ function Panel() {
                 </Button>
               </Flex>
             </>
-          ) : dialog === 'settings' && view ? (
+          ) : settingsOpen && view ? (
             <>
-              {(Object.keys(settingsLabels) as (keyof typeof settingsLabels)[]).map((key) => (
-                <Switch
-                  key={key}
-                  id={key}
-                  size="l"
-                  disabled={!!saving}
-                  checked={view.settings[key]}
-                  onUpdate={(checked) => {
-                    setSaving(key)
-                    send({ type: 'settings', change: { [key]: checked } })
-                  }}
-                >
-                  {settingsLabels[key]} {saving === key && <Spin size="xs" />}
-                </Switch>
-              ))}
-              <Card type="container" view="filled" role="group" aria-labelledby="confirmations-heading">
-                <Flex direction="column" gap="spacing-3" padding="spacing-3">
-                  <Text id="confirmations-heading" variant="subheader-2">
-                    {t('confirmations')}
-                  </Text>
-                  {(['click', 'web_call'] as const).map((key) => (
-                    <Switch
-                      key={key}
-                      id={'confirm-' + key}
-                      size="l"
-                      disabled={!!saving}
-                      checked={view.settings.confirmations[key]}
-                      onUpdate={(checked) => {
-                        setSaving(key)
-                        send({
-                          type: 'settings',
-                          change: { confirmations: { [key]: checked } },
-                        })
-                      }}
-                    >
-                      {key === 'click' ? t('beforeClick') : t('beforeWebCall')}{' '}
-                      {saving === key && <Spin size="xs" />}
-                    </Switch>
-                  ))}
-                </Flex>
-              </Card>
-              <Button id="done" size="l" width="max" onClick={close}>
-                {t('done')}
-              </Button>
+              <Flex direction="column" gap="spacing-1">
+                {setting('tabs')}
+                {setting('screenshots')}
+                {setting('popup')}
+              </Flex>
+              <Divider />
+              <Flex direction="column" gap="spacing-1" role="group" aria-labelledby="confirmations-heading">
+                <Text id="confirmations-heading" variant="subheader-1">
+                  {t('confirmations')}
+                </Text>
+                {setting('click')}
+                {setting('web_call')}
+              </Flex>
             </>
           ) : dialog === 'stop' && session ? (
             <>

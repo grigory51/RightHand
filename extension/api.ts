@@ -1,4 +1,5 @@
 import type { Client, Server } from '../protocol.js'
+import type { SavedStyle, StyleChange, StyleView } from './style-model.js'
 export type Tab = {
   id: number
   windowId: number
@@ -25,14 +26,17 @@ export type Session = Extract<Server, { type: 'started' }> & {
   size?: Pick<Extract<Client, { type: 'resize' }>, 'cols' | 'rows'>
 }
 export type UI =
-  | Client
+  | Exclude<Client, { type: 'usercss' }>
+  | { type: 'style'; id: string; revision: number; requestId: string; change: StyleChange }
   | { type: 'pick' | 'retry' }
   | { type: 'finishPick'; save: boolean }
+  | { type: 'dismissToolError'; id: string }
   | { type: 'clear'; revision: number; index?: number }
   | { type: 'deny' | 'allow'; id: string }
   | { type: 'settings'; change: SettingsChange }
 export type View =
-  | Exclude<Server, { type: 'started' }>
+  | Exclude<Server, { type: 'started' | 'usercss' }>
+  | { type: 'styleResult'; requestId: string; error?: string }
   | Session
   | { type: 'hostDisconnected'; reason: string }
   | { type: 'replay'; data: string }
@@ -44,9 +48,10 @@ export type View =
       revision: number
       context: Attachment[]
       webMcp?: WebMcpSummary
+      styles?: StyleView
       picking: boolean
       permission?: { id: string; text: string }
-      toolError: string
+      toolError?: { id: string; action: 'read' | 'screenshot'; text: string }
     }
 type Event<T extends unknown[]> = { addListener(fn: (...args: T) => void): void }
 export type Port<In, Out> = {
@@ -60,6 +65,9 @@ export type Port<In, Out> = {
 export type WebMcpPort = Port<WebMcpTool[], never> & { name: `webmcp:${string}` }
 type PanelPort = Port<UI, View> & { name: 'panel' }
 type Debuggee = { tabId: number }
+type InjectionTarget = Debuggee & { documentIds?: string[] }
+type StyleInjection = { target: InjectionTarget; css: string; origin: 'USER' }
+type RestoredStyles = { type: 'restoredStyles'; layers: string[] }
 interface Browser {
   i18n: {
     getUILanguage(): string
@@ -70,6 +78,8 @@ interface Browser {
     connect(options: { name: WebMcpPort['name'] }): Port<never, WebMcpTool[]>
     connect(options: { name: 'panel' }): Port<View, UI>
     connectNative(name: string): Port<Server, Client>
+    sendMessage(message: RestoredStyles): Promise<void>
+    onMessage: Event<[RestoredStyles, { tab?: Tab; frameId?: number; documentId?: string }]>
     onConnect: Event<[PanelPort | WebMcpPort]>
     onInstalled: Event<[]>
     getURL(path: string): string
@@ -85,7 +95,10 @@ interface Browser {
     onClicked: Event<[{ menuItemId: string; selectionText?: string }, Tab]>
   }
   storage: {
-    local: { get(settings: Settings): Promise<Settings>; set(settings: Settings): Promise<void> }
+    local: {
+      get<T extends Settings | { styles: SavedStyle[] }>(defaults: T): Promise<T>
+      set(data: Settings | { styles: SavedStyle[] }): Promise<void>
+    }
   }
   windows: { onFocusChanged: Event<[number]> }
   tabs: {
@@ -101,12 +114,15 @@ interface Browser {
     onRemoved: Event<[number]>
   }
   scripting: {
+    insertCSS(options: StyleInjection): Promise<void>
+    removeCSS(options: StyleInjection): Promise<void>
     executeScript<T, A extends unknown[]>(options: {
-      target: Debuggee
+      target: InjectionTarget
       func: (...args: A) => T
       args: A
+      injectImmediately?: boolean
       world?: 'MAIN' | 'ISOLATED'
-    }): Promise<{ result: Awaited<T> }[]>
+    }): Promise<{ result: Awaited<T>; documentId: string }[]>
   }
   debugger: {
     attach(target: Debuggee, version: string): Promise<void>

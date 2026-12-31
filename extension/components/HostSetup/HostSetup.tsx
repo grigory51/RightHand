@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ArrowRotateRight, ArrowUpRightFromSquare, Terminal } from '@gravity-ui/icons'
 import { Button, Flex, Icon, Link, Text } from '@gravity-ui/uikit'
-import { browser } from '../../api.js'
+import { hostCommand, installerSource, localInstaller } from '../../host-install.js'
 import { t } from '../../i18n.js'
 import { InstallCommand } from '../InstallCommand/InstallCommand.js'
-
-declare const LOCAL_INSTALLER: string
 
 type Props = {
   reason: string
@@ -13,11 +11,6 @@ type Props = {
   checkedAt?: string
   onRetry: (manual: boolean) => void
 }
-
-const { homepage_url, version } = browser.runtime.getManifest()
-const installer = LOCAL_INSTALLER || `${homepage_url}/releases/download/v${version}/install.sh`
-const protocol = LOCAL_INSTALLER ? 'file' : 'https'
-const command = `curl -fsSL --proto '=${protocol}' '${installer.replaceAll("'", '%27')}' | sh -s -- ${browser.runtime.id}`
 
 export function HostSetup({ reason, checking, checkedAt, onRetry }: Props) {
   const forbidden = /forbidden/i.test(reason)
@@ -59,7 +52,7 @@ export function HostSetup({ reason, checking, checkedAt, onRetry }: Props) {
         {forbidden ? t('hostForbidden') : missing ? t('hostMissing') : t('hostFailed')}
       </Text>
       <Text variant="body-2">{t('hostCommand')}</Text>
-      <InstallCommand command={command} onCopied={() => setWatchUntil(Date.now() + 120000)} />
+      <InstallCommand command={hostCommand} onCopied={() => setWatchUntil(Date.now() + 120000)} />
       <div role="status" aria-busy={checking}>
         <Text color={checkedAt ? 'danger-heavy' : 'secondary'}>
           {checkedAt ? `${failure} · ${checkedAt}` : t('hostReturn')}
@@ -76,10 +69,10 @@ export function HostSetup({ reason, checking, checkedAt, onRetry }: Props) {
         <Icon data={ArrowRotateRight} />
         {checking ? t('connecting') : t('checkConnection')}
       </Button>
-      {!LOCAL_INSTALLER && (
+      {!localInstaller && (
         <Link
           view="primary"
-          href={`${homepage_url}/blob/v${version}/host/install.sh`}
+          href={installerSource}
           target="_blank"
           rel="noopener noreferrer"
         >

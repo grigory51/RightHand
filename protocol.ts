@@ -28,6 +28,10 @@ export const actions = [
   'navigate',
   'open_tab',
   'selection',
+  'style.inspect',
+  'style.preview',
+  'style.save',
+  'style.discard',
   'tabs',
   'focus',
   'screenshot',
@@ -42,6 +46,7 @@ export type Request = {
   target?: string
   offset?: number
   input?: string
+  name?: string
 }
 export type Response = { text?: string; image?: string; error?: string }
 export type Client =
@@ -49,13 +54,15 @@ export type Client =
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'stop' }
+  | { type: 'usercss'; id: string; css: string }
   | { type: 'result'; id: string; result: Response }
 export type Server =
   | {
       type: 'startError'
       reason: 'agentRunning' | 'agentMissing' | 'absolutePath' | 'directoryRequired'
     }
-  | { type: 'agents'; agents: Agent[] }
+  | { type: 'agents'; agents: Agent[]; styles?: boolean }
+  | { type: 'usercss'; id: string; url?: string; error?: string }
   | { type: 'started'; agent: Agent; cwd: string }
   | { type: 'data'; data: string }
   | { type: 'exit'; code: number }

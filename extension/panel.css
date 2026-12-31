@@ -63,6 +63,15 @@ body.popup {
   padding: var(--g-spacing-5);
   overflow-wrap: anywhere;
 }
+.modal-body.settings {
+  width: min(21rem, calc(100vw - var(--g-spacing-8)));
+  padding: var(--g-spacing-4);
+}
+.setting label[for] {
+  flex: 1;
+  padding-block: var(--g-spacing-2);
+  cursor: pointer;
+}
 #request {
   max-height: 45vh;
   overflow: auto;

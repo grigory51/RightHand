@@ -14,6 +14,7 @@ import { page, pageMessages, finishPicker, previewWebMcp, relayWebMcp } from './
 import { setBrowserLanguage, t } from './i18n.js'
 import { TerminalSession } from './terminal-session.js'
 import * as devtools from './devtools.js'
+import * as styles from './styles.js'
 import type { Request, Response, Client, Server } from '../protocol.js'
 
 type WebMcpPreview = { channel: WebMcpPort['name']; port?: WebMcpPort; summary?: WebMcpSummary }
@@ -21,11 +22,12 @@ const panels = new Set<Port<UI, View>>()
 let host: Port<Server, Client> | undefined
 let session: TerminalSession | undefined
 let agents: Extract<Server, { type: 'agents' }> | undefined
+let styleLink: { id: string; finish: (url?: string, error?: string) => void } | undefined
 let tab: Tab | undefined
 let revision = 0
 let webMcp: WebMcpPreview | undefined
 let picking: { tabId: number } | undefined
-let toolError = ''
+let toolError: Extract<View, { type: 'view' }>['toolError']
 const selections = new Map<number, { url?: string; items: Attachment[] }>()
 let permission: Extract<View, { type: 'view' }>['permission']
 let decide: ((ok: boolean) => void) | undefined
@@ -59,6 +61,7 @@ function view(): View {
     revision,
     context: selection(tab),
     webMcp: webMcp?.summary,
+    styles: styles.view(tab),
     picking: picking !== undefined,
     permission,
     toolError,
@@ -134,16 +137,16 @@ async function detectWebMcp() {
     if (preview === webMcp) clearWebMcp()
   }
 }
-function bind(next?: Tab) {
+function bind(next?: Tab, loading = false) {
   if (next?.incognito) throw Error(t('incognito'))
   const previous = tab
   tab = next
-  const changed = previous?.id !== next?.id || previous?.url !== next?.url
+  const changed = loading || previous?.id !== next?.id || previous?.url !== next?.url
   if (changed || next?.status === 'loading') clearWebMcp()
   if (changed) {
     cancelPicker()
     revision++
-    toolError = ''
+    toolError = undefined
     decide?.(false)
     if (!next || !devtools.allowed(next)) void devtools.revoke()
   }
@@ -193,6 +196,22 @@ function navigationUrl(target?: string) {
     throw Error(t('invalidUrl'))
   return url.href
 }
+function exportStyle(css: string) {
+  const port = host
+  if (!port || !agents?.styles) throw Error(t('styleUpdateHost'))
+  const id = crypto.randomUUID()
+  return new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => finish(), 8000)
+    function finish(url?: string, error?: string) {
+      clearTimeout(timer)
+      styleLink = undefined
+      if (url && /^http:\/\/127\.0\.0\.1:\d+\/[\da-f-]+\/RightHand\.user\.css$/.test(url)) resolve(url)
+      else reject(Error(error || t('styleExportFailed')))
+    }
+    styleLink = { id, finish }
+    port.postMessage({ type: 'usercss', id, css })
+  })
+}
 async function execute(request: Request | { action: 'pick' }): Promise<Response> {
   await refreshTab()
   const current = tab
@@ -213,6 +232,21 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
   const target = { tabId }
   const action = request.action
   switch (action) {
+    case 'style.inspect':
+    case 'style.preview':
+    case 'style.discard':
+    case 'style.save': {
+      const original = session
+      const check = async () => {
+        await checkTab()
+        if (!original || original !== session) throw Error(t('sessionEnded'))
+        if (!panels.size) throw Error(t('styleOpenPanel'))
+      }
+      const selected = selection(current).flatMap((item) => item.selector ? [item.selector] : [])
+      const result = await styles.run(() => styles.execute(current, request, selected, check))
+      broadcast(view())
+      return { text: JSON.stringify(result) }
+    }
     case 'selection': {
       const context = selection(current)
       return { text: context.length ? JSON.stringify(context) : t('emptySelection') }
@@ -319,10 +353,12 @@ function connect() {
     clearTimeout(timeout)
     if (host !== port) return
     host = undefined
+    styleLink?.finish()
+    styles.reset()
     if (agents || session) {
       agents = undefined
       session = undefined
-      toolError = ''
+      toolError = undefined
       cancelPicker()
       selections.clear()
       broadcast(view())
@@ -342,12 +378,18 @@ function connect() {
         clearTimeout(timeout)
         agents = message
         break
+      case 'usercss':
+        if (styleLink?.id === message.id) styleLink.finish(message.url, message.error)
+        return
       case 'started':
         session = new TerminalSession(message)
         break
       case 'exit':
         cancelPicker()
+        styles.reset()
+        styleLink?.finish()
         session = undefined
+        toolError = undefined
         selections.clear()
         broadcast(view())
         decide?.(false)
@@ -356,20 +398,29 @@ function connect() {
       case 'data':
         session?.append(message.data)
         break
-      case 'tool':
+      case 'tool': {
+        const original = session
+        const requestedRevision = revision
         void execute(message.request)
           .catch((reason): Response => ({ error: String(reason) }))
           .then((result) => {
             if (new TextEncoder().encode(JSON.stringify(result)).length > 6000000)
               result = { error: t('tooLarge') }
             if (host !== port) return
-            if (['read', 'screenshot'].includes(message.request.action) && (result.error || toolError)) {
-              toolError = result.error ?? ''
-              broadcast(view())
+            if (session === original && revision === requestedRevision) {
+              const { action } = message.request
+              if (result.error && (action === 'read' || action === 'screenshot')) {
+                toolError = { id: message.id, action, text: result.error }
+                broadcast(view())
+              } else if (toolError && !result.error) {
+                toolError = undefined
+                broadcast(view())
+              }
             }
             port.postMessage({ type: 'result', id: message.id, result })
           })
         return
+      }
     }
     broadcast(message)
   })
@@ -380,13 +431,31 @@ async function configure() {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: !popup })
   await chrome.action.setPopup({ popup: popup ? 'panel.html?popup' : '' })
 }
-const ready = chrome.storage.local.get(settings).then((value) => {
+const ready = Promise.all([chrome.storage.local.get(settings), styles.ready]).then(([value]) => {
   settings = { ...value, confirmations: { ...settings.confirmations, ...value.confirmations } }
   return configure()
 })
 let saving = ready
-async function handle(message: UI) {
+async function handle(message: UI, panel: Port<UI, View>) {
   switch (message.type) {
+    case 'style': {
+      const current = tab
+      const check = async () => {
+        await refreshTab()
+        if (!panels.has(panel) || message.revision !== revision || tab?.id !== current?.id)
+          throw Error(t('tabChanged'))
+      }
+      let error: string | undefined
+      try {
+        if (!current) throw Error(t('openTab'))
+        await styles.run(() => styles.change(current, message.id, message.change, check, exportStyle))
+      } catch (reason) {
+        error = reason instanceof Error ? reason.message : String(reason)
+      }
+      broadcast(view())
+      if (panels.has(panel)) panel.postMessage({ type: 'styleResult', requestId: message.requestId, error })
+      return
+    }
     case 'settings':
       saving = saving
         .then(async () => {
@@ -398,11 +467,18 @@ async function handle(message: UI) {
           }
           await chrome.storage.local.set(next)
           settings = next
+          if (change.screenshots && toolError?.action === 'screenshot') toolError = undefined
           if (change.popup !== undefined) await configure()
           broadcast(view())
         })
         .catch(error)
       await saving
+      return
+    case 'dismissToolError':
+      if (toolError?.id === message.id) {
+        toolError = undefined
+        broadcast(view())
+      }
       return
     case 'clear': {
       if (!tab || message.revision !== revision) return
@@ -470,10 +546,11 @@ chrome.runtime.onConnect.addListener((panel) => {
     panels.delete(panel)
     if (!panels.size) {
       clearWebMcp()
+      styles.reset()
       decide?.(false)
     }
   })
-  panel.onMessage.addListener((message) => void handle(message).catch(error))
+  panel.onMessage.addListener((message) => void handle(message, panel).catch(error))
   void ready
     .then(async () => {
       await refreshTab()
@@ -500,19 +577,23 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
 })
 chrome.tabs.onRemoved.addListener((id) => {
   selections.delete(id)
+  styles.forget(id)
   if (tab?.id === id) {
     bind()
     followActiveTab()
   }
 })
 chrome.tabs.onUpdated.addListener((id, change, next) => {
+  const loading = change.status === 'loading'
+  const navigating = change.url !== undefined || loading
+  if (navigating || change.status === 'complete') styles.navigation(next, navigating)
   if (change.url !== undefined && selections.get(id)?.url !== change.url) selections.delete(id)
   if (
     id === tab?.id &&
     next.active &&
     (change.url || change.title || change.status || 'favIconUrl' in change)
   )
-    bind(next)
+    bind(next, loading)
 })
 chrome.runtime.onInstalled.addListener(() => {
   setBrowserLanguage()

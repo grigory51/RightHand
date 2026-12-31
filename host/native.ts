@@ -5,6 +5,7 @@ import { createServer, type Socket } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { spawn, type IPty } from 'node-pty'
 import { openCodeConfig } from './opencode.js'
+import { serveUserCss } from './usercss.js'
 import { agentNames, actions, type Client, type Server, type Agent, type Request } from '../protocol.js'
 
 function send(message: Server) {
@@ -32,6 +33,7 @@ for (const name of agentNames) {
 }
 let sessionId = ''
 let terminal: IPty | undefined
+let styleLink: Awaited<ReturnType<typeof serveUserCss>> | undefined
 const pending = new Map<string, Socket>()
 const dir = mkdtempSync('/tmp/righthand-')
 const socketPath = join(dir, 'browser.sock')
@@ -102,6 +104,9 @@ function start(agent: Agent, folder: string) {
   terminal.onData((data) => send({ type: 'data', data }))
   terminal.onExit(({ exitCode }) => {
     terminal = undefined
+    sessionId = ''
+    styleLink?.close()
+    styleLink = undefined
     for (const socket of pending.values()) socket.destroy()
     send({ type: 'exit', code: exitCode })
   })
@@ -109,6 +114,19 @@ function start(agent: Agent, folder: string) {
 }
 function receive(message: Client) {
   switch (message.type) {
+    case 'usercss': {
+      const current = sessionId
+      void serveUserCss(message.css).then((link) => {
+        if (sessionId !== current) {
+          link.close()
+          throw Error('Session changed')
+        }
+        styleLink?.close()
+        styleLink = link
+        send({ type: 'usercss', id: message.id, url: link.url })
+      }).catch((error) => send({ type: 'usercss', id: message.id, error: String(error) }))
+      return
+    }
     case 'start':
       return start(message.agent, message.cwd)
     case 'input':
@@ -126,7 +144,7 @@ function receive(message: Client) {
 }
 let buffer = Buffer.alloc(0)
 bridge.listen(socketPath, () => {
-  send({ type: 'agents', agents: [...available.keys()] })
+  send({ type: 'agents', agents: [...available.keys()], styles: true })
   process.stdin.on('data', (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk])
     while (buffer.length >= 4) {

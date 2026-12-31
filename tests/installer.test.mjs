@@ -103,7 +103,7 @@ test('Установщик проверяет архив и привязывае
     timeout: 5000,
   })
   assert.equal(frame.readUInt32LE(0), frame.length - 4)
-  assert.deepEqual(JSON.parse(frame.subarray(4)), { type: 'agents', agents: ['codex'] })
+  assert.deepEqual(JSON.parse(frame.subarray(4)), { type: 'agents', agents: ['codex'], styles: true })
   const client = new Client({ name: 'installation-test', version: '1' })
   await client.connect(new StdioClientTransport({
     command: join(host, 'node'),
@@ -114,5 +114,8 @@ test('Установщик проверяет архив и привязывае
   t.after(() => client.close())
   const { version } = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
   assert.equal(client.getServerVersion().version, version)
-  assert.ok((await client.listTools()).tools.some((tool) => tool.name === 'read_page'))
+  const tools = (await client.listTools()).tools.map((tool) => tool.name)
+  for (const name of ['read_page', 'style.inspect', 'style.preview', 'style.save', 'style.discard']) {
+    assert.ok(tools.includes(name), `Missing installed MCP tool: ${name}`)
+  }
 })
