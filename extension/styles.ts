@@ -1,11 +1,12 @@
-import { browser as chrome, type Tab } from './api.js'
+import { browser as chrome, type StoredStyles, type Tab } from './api.js'
 import { t } from './i18n.js'
 import { inspectStyles, prepareStyle, readStyleDocument, trackStyle } from './style-page.js'
 import {
-  createDraft, createStyle, matchesPage, mergeStyles, styleScope, siteStyles, userCss,
-  type Draft, type SavedStyle, type Style, type StyleChange, type StyleView,
+  createDraft, createStyle, matchesPage, mergeStyles, styleScope, siteStyles, trackChanges, userCss,
+  type Draft, type StyleChange, type StyleView,
 } from './style-model.js'
-import type { Request, StyleWrite } from '../protocol.js'
+import type { SavedStyle, Style } from '../style.js'
+import type { Request, StyleBackup, StyleWrite } from '../protocol.js'
 
 type DocumentTarget = { tabId: number; documentIds: string[] }
 type StyleDocument = { target: DocumentTarget; url: string; layers: string[] }
@@ -19,8 +20,17 @@ type Context = {
 }
 const contexts = new Map<number, Context>()
 let saved: SavedStyle[] = []
-export const ready = chrome.storage.local.get({ styles: [] as SavedStyle[] }).then((data) => {
-  saved = data.styles
+type Backup = (input: Pick<StyleBackup, 'styles' | 'changed' | 'restore'>) => Promise<SavedStyle[]>
+let backup: Backup | undefined
+let backupStatus: StyleView['backup']
+let edits: NonNullable<StoredStyles['styleBackup']>
+export const ready = chrome.storage.local.get<StoredStyles>({ styles: null, styleBackup: null }).then((data) => {
+  saved = data.styles ?? []
+  // A missing key means a new installation. An empty array also records an intentional last deletion.
+  edits = data.styleBackup ?? {
+    changed: Object.fromEntries(saved.map(({ id }) => [id, 'all' as const])),
+    restore: data.styles === null,
+  }
 })
 
 // Serialize changes to saved styles. Each tab renders in order at its own pace.
@@ -28,6 +38,44 @@ let pending = ready
 const rendering = new Map<number, Promise<void>>()
 // A failed removal can leave CSS in a live document after the site's last saved rule is gone.
 const pendingCleanup = new Map<number, string>()
+
+async function syncBackup() {
+  const write = backup
+  if (!write) return
+  try {
+    const stored = await write({ styles: saved, ...edits })
+    const restored = edits.restore && stored.length > 0
+    const clean = { changed: {}, restore: false }
+    if (edits.restore || Object.keys(edits.changed).length) {
+      await chrome.storage.local.set({ styles: restored ? stored : saved, styleBackup: clean })
+      if (restored) {
+        saved = stored
+        for (const context of contexts.values()) context.id = crypto.randomUUID()
+        void applyOpenTabs().catch(reportNavigationError)
+      }
+    }
+    edits = clean
+    backupStatus = undefined
+  } catch (reason) {
+    // Keep the browser copy and pending edits for the next successful connection.
+    console.warn(reason)
+    if (backup === write) backupStatus = 'failed'
+  }
+}
+
+export function connectBackup(write: Backup) {
+  backup = write
+  if (backupStatus === 'failed') backupStatus = 'retrying'
+  else if (edits.restore) backupStatus = 'loading'
+  pending = pending.then(syncBackup)
+  return pending
+}
+
+export function disconnectBackup() {
+  backup = undefined
+  backupStatus = undefined
+}
+
 export async function run<T>(tabId: number, operation: () => Promise<T>): Promise<T> {
   // Wait outside the shared queue. The user can switch away from a suspended tab.
   let previous: Promise<void>
@@ -59,6 +107,7 @@ export function view(tab?: Tab): StyleView | undefined {
   const context = contexts.get(tab.id)
   return {
     origin: page.origin,
+    backup: backupStatus,
     saved: siteStyles(saved, page).map((style) => ({ ...style, matchesPage: matchesPage(style, page) })),
     draft: context && matchesContext(context, tab.url) ? context.draft : undefined,
   }
@@ -141,6 +190,8 @@ function bindDocument(target: DocumentTarget, url: string): Context {
   return context
 }
 
+const verified = new WeakSet<SavedStyle>()
+
 // Reconcile even after a worker restart. Removing CSS that isn't present is a no-op.
 async function applyStyles(tab: Tab, entries: SavedStyle[], document?: StyleDocument) {
   if (!tab.url || tab.incognito || !/^https?:/.test(tab.url)) return
@@ -150,7 +201,24 @@ async function applyStyles(tab: Tab, entries: SavedStyle[], document?: StyleDocu
   if (!document && !styles.length && !previous?.draft && pendingCleanup.get(tab.id) !== address.origin) return
   const { target, url, layers } = document ?? await styleDocument(tab, 'site')
   const page = new URL(url)
-  const enabled = styles.filter((style) => style.enabled && matchesPage(style, page))
+  const enabled: SavedStyle[] = []
+  for (const style of styles) {
+    if (!style.enabled || !matchesPage(style, page)) continue
+    // Files can change outside the extension. Only inject CSS that round-trips through the same
+    // isolated-world parser as a new theme. A malformed rule must not disable the other themes.
+    if (!verified.has(style)) {
+      const [frame] = await chrome.scripting.executeScript({
+        target, func: prepareStyle, args: [url, style.css, 'saved'], injectImmediately: true,
+      })
+      if (!frame?.result) throw Error(t('tabChanged'))
+      if (frame.result.css !== style.css) {
+        console.warn(t('invalidStyle'))
+        continue
+      }
+      verified.add(style)
+    }
+    enabled.push(style)
+  }
   const active = new Set(enabled.map(layer))
   if (previous?.draft?.visible && matchesContext(previous, url)) active.add(layer(previous.draft))
   await removeStale(target, layers, active)
@@ -189,6 +257,19 @@ export function navigation(tab: Tab, navigating: boolean) {
   renderTab(tab.id, () => applyStyles(tab, saved))
 }
 
+export async function applyOpenTabs() {
+  await ready
+  const patterns = new Set(saved.filter((style) => style.enabled).map((style) => {
+    const url = new URL(style.url)
+    return url.protocol + '//' + url.hostname + '/*'
+  }))
+  if (!patterns.size) return
+  const tabs = await chrome.tabs.query({ url: [...patterns], discarded: false })
+  for (const tab of tabs) {
+    if (!tab.incognito) renderTab(tab.id, () => applyStyles(tab, saved))
+  }
+}
+
 async function store(tabId: number, next: SavedStyle[], page: URL, check: () => Promise<void>) {
   const { protocol, hostname, origin } = page
   const tabs = (await chrome.tabs.query({ url: protocol + '//' + hostname + '/*' }))
@@ -200,15 +281,18 @@ async function store(tabId: number, next: SavedStyle[], page: URL, check: () => 
     await applyStyles(current, entries, await styleDocument(current, 'site'))
   }
   await check()
+  const changes = { ...edits, changed: trackChanges(saved, next, edits.changed) }
   try {
     await update(tabId, next)
     await check()
-    await chrome.storage.local.set({ styles: next })
+    await chrome.storage.local.set({ styles: next, styleBackup: changes })
   } catch (error) {
     await update(tabId, saved).catch(reportNavigationError)
     throw error
   }
   saved = next
+  edits = changes
+  await syncBackup()
   for (const context of contexts.values()) {
     if (new URL(context.url).origin === origin) context.id = crypto.randomUUID()
   }

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Button, Dialog, Flex, Text } from '@gravity-ui/uikit'
-import type { StyleSupport } from '../../../protocol.js'
 import type { HostUpdate } from '../../api.js'
 import { hostUpdateCommand } from '../../host-install.js'
 import { t } from '../../i18n.js'
@@ -9,14 +8,14 @@ import { useHostCheck } from './useHostCheck.js'
 import './HostUpdateDialog.css'
 
 type Props = {
-  supported?: StyleSupport
+  supported?: boolean
   status?: HostUpdate
   onCheck: (manual: boolean) => void
 }
 
 export function HostUpdateDialog({ supported, status, onCheck }: Props) {
   const [open, setOpen] = useState(false)
-  const updated = supported === 'crud' || status?.state === 'ready'
+  const updated = supported || status?.state === 'ready'
   const checking = status?.state === 'checking'
   const required = supported !== undefined && !updated
   const watch = useHostCheck(required && !checking, onCheck)
@@ -37,7 +36,7 @@ export function HostUpdateDialog({ supported, status, onCheck }: Props) {
         <Dialog.Header id="host-update-title" caption={updated ? t('hostUpdated') : t('updateHost')} />
         <Dialog.Body>
           {updated ? (
-            <Text role="status">{supported === 'crud' ? t('hostCurrent') : t('hostNextSession')}</Text>
+            <Text role="status">{supported ? t('hostCurrent') : t('hostNextSession')}</Text>
           ) : (
             <Flex direction="column" gap="spacing-3">
               <Text>{t('hostUpdateCommand')}</Text>

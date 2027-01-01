@@ -1,7 +1,8 @@
 import { ArrowDownToLine, ArrowUpRightFromSquare } from '@gravity-ui/icons'
 import { Button, ClipboardButton, Flex, Icon, Text } from '@gravity-ui/uikit'
 import { t } from '../../../../i18n.js'
-import { userCss, type Draft, type SavedStyle } from '../../../../style-model.js'
+import type { SavedStyle } from '../../../../../style.js'
+import { userCss, type Draft } from '../../../../style-model.js'
 import './StyleExport.css'
 
 type Props = {

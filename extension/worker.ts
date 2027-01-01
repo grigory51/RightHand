@@ -7,6 +7,7 @@ import {
   type View,
   type Tab,
   type Settings,
+  type SessionFolders,
   type WebMcpPort,
   type WebMcpSummary,
   type WebMcpTool,
@@ -16,7 +17,8 @@ import { setBrowserLanguage, t } from './i18n.js'
 import { TerminalSession } from './terminal-session.js'
 import * as devtools from './devtools.js'
 import * as styles from './styles.js'
-import type { Request, Response, Client, Server } from '../protocol.js'
+import type { SavedStyle } from '../style.js'
+import type { Request, Response, Client, Server, StyleBackup } from '../protocol.js'
 
 type WebMcpPreview = { channel: WebMcpPort['name']; port?: WebMcpPort; summary?: WebMcpSummary }
 const panels = new Set<Port<UI, View>>()
@@ -26,8 +28,10 @@ let starting = false
 let cancelHostCheck: (() => void) | undefined
 let hostUpdate: HostUpdate | undefined
 let session: TerminalSession | undefined
+let sessionFolders: SessionFolders = {}
 let agents: Extract<Server, { type: 'agents' }> | undefined
 let styleLink: { id: string; finish: (url?: string, error?: string) => void } | undefined
+let styleTransfer: { id: string; received: SavedStyle[]; finish: (success: boolean) => void } | undefined
 let tab: Tab | undefined
 let revision = 0
 let webMcp: WebMcpPreview | undefined
@@ -61,6 +65,7 @@ function view(): View {
   return {
     type: 'view',
     settings,
+    sessionFolders,
     title: tab?.title || tab?.url || '',
     favIconUrl: tab?.favIconUrl,
     revision,
@@ -349,10 +354,47 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
   if (text.startsWith('ERROR: ')) throw Error(text.slice(7))
   return { text: text.slice(0, 100000) }
 }
+function backupStyles(input: Pick<StyleBackup, 'styles' | 'restore' | 'changed'>) {
+  const port = host
+  if (!port || !agents?.styleBackup) throw Error(t('noHost'))
+  const id = crypto.randomUUID()
+  return new Promise<SavedStyle[]>((resolve, reject) => {
+    const timer = setTimeout(() => finish(false), 10000)
+    const received: SavedStyle[] = []
+    function finish(success: boolean) {
+      if (styleTransfer?.id !== id) return
+      clearTimeout(timer)
+      styleTransfer = undefined
+      if (success) resolve(received)
+      else reject(Error(t('styleBackupFailed')))
+    }
+    styleTransfer = { id, received, finish }
+    try {
+      port.postMessage({ type: 'styleBackup', id, ...input })
+    } catch (reason) {
+      clearTimeout(timer)
+      styleTransfer = undefined
+      reject(reason)
+    }
+  })
+}
+
+function syncStyles() {
+  const task = styles.connectBackup(backupStyles)
+  broadcast(view())
+  return task.then(() => broadcast(view()))
+}
+
+function disconnectBackup() {
+  styleTransfer?.finish(false)
+  styles.disconnectBackup()
+}
+
 function reconnect() {
   if (session || starting || (host && !agents)) return
   cancelHostCheck?.()
   const previous = host
+  disconnectBackup()
   host = undefined
   agents = undefined
   previous?.disconnect()
@@ -361,7 +403,7 @@ function reconnect() {
 
 // The installed host can change while the original native process still owns the PTY.
 function checkHostUpdate(manual: boolean) {
-  if (!host || !agents || agents.styles === 'crud' || hostUpdate?.state === 'ready') return
+  if (!host || !agents || agents.styleBackup || hostUpdate?.state === 'ready') return
   if (manual) {
     hostUpdate = { state: 'checking' }
     broadcast(view())
@@ -394,13 +436,13 @@ function checkHostUpdate(manual: boolean) {
     state: 'error', reason: chrome.runtime.lastError?.message || t('connectionLost'),
   }))
   probe.onMessage.addListener((message) => {
-    if (message.type === 'agents') finish(message.styles === 'crud'
+    if (message.type === 'agents') finish(message.styleBackup
       ? { state: 'ready' } : { state: 'outdated', checkedAt: Date.now() })
     if (message.type === 'error') finish({ state: 'error', reason: message.error })
   })
 }
 
-function connect() {
+function connect(background = false) {
   if (host) return
   let port: Port<Server, Client>
   try {
@@ -423,6 +465,7 @@ function connect() {
     starting = false
     hostUpdate = undefined
     styleLink?.finish()
+    disconnectBackup()
     styles.reset()
     if (agents || session) {
       agents = undefined
@@ -445,7 +488,7 @@ function connect() {
         error(t(message.reason))
         if (hostUpdate?.state === 'ready') reconnect()
         return
-      case 'agents':
+      case 'agents': {
         clearTimeout(timeout)
         cancelHostCheck?.()
         agents = message
@@ -453,13 +496,35 @@ function connect() {
           hostUpdate = undefined
           broadcast(view())
         }
+        const synced = message.styleBackup ? syncStyles() : Promise.resolve()
+        if (background) void synced.then(() => {
+          // An install or startup check must not keep an idle native host running.
+          if (host !== port || panels.size || session || starting) return
+          disconnectBackup()
+          host = undefined
+          agents = undefined
+          port.disconnect()
+        })
         break
+      }
+      case 'styleBackup':
+        if (styleTransfer?.id === message.id) {
+          if (message.status === 'style') styleTransfer.received.push(message.style)
+          else styleTransfer.finish(message.status === 'done')
+        }
+        return
       case 'usercss':
         if (styleLink?.id === message.id) styleLink.finish(message.url, message.error)
         return
       case 'started':
         starting = false
         session = new TerminalSession(message)
+        // A native picker can change directories after startup. Only a new session has a known cwd.
+        if (!message.resumed && message.cwd !== sessionFolders[message.agent]) {
+          sessionFolders = { ...sessionFolders, [message.agent]: message.cwd }
+          void chrome.storage.local.set({ sessionFolders }).catch(error)
+          broadcast(view())
+        }
         break
       case 'exit':
         starting = false
@@ -513,8 +578,13 @@ async function configure() {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: !popup })
   await chrome.action.setPopup({ popup: popup ? 'panel.html?popup' : '' })
 }
-const ready = Promise.all([chrome.storage.local.get(settings), styles.ready]).then(([value]) => {
+const ready = Promise.all([
+  chrome.storage.local.get(settings),
+  chrome.storage.local.get({ sessionFolders }),
+  styles.ready,
+]).then(([value, folders]) => {
   settings = { ...value, confirmations: { ...settings.confirmations, ...value.confirmations } }
+  sessionFolders = folders.sessionFolders
   return configure()
 })
 let saving = ready
@@ -588,6 +658,9 @@ async function handle(message: UI, panel: Port<UI, View>) {
     case 'checkHostUpdate':
       checkHostUpdate(message.manual)
       return
+    case 'retryStyleBackup':
+      if (agents?.styleBackup) await syncStyles()
+      return
     case 'retry':
       reconnect()
       return
@@ -596,11 +669,13 @@ async function handle(message: UI, panel: Port<UI, View>) {
     case 'resize':
       if (session) session.info.size = { cols: message.cols, rows: message.rows }
       break
+    case 'resume':
     case 'start':
       await refreshTab()
       if (starting || session) throw Error(t('agentRunning'))
+      if (message.type === 'resume' && !agents?.resume) throw Error(t('resumeUpdateHost'))
       // The update may have finished while the popup or the styles panel was closed.
-      if (agents && agents.styles !== 'crud') reconnect()
+      if (message.type === 'start' && agents && !agents.styleBackup) reconnect()
       if (!host) throw Error(t('noHost'))
       starting = true
       try {
@@ -686,8 +761,16 @@ chrome.tabs.onUpdated.addListener((id, change, next) => {
   )
     bind(next, loading)
 })
+function restoreStyles() {
+  void ready.then(() => {
+    connect(true)
+    return styles.applyOpenTabs()
+  }).catch(error)
+}
+chrome.runtime.onStartup.addListener(restoreStyles)
 chrome.runtime.onInstalled.addListener(() => {
   setBrowserLanguage()
+  restoreStyles()
   chrome.contextMenus.create({
     id: 'ask',
     title: t('ask'),

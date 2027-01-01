@@ -1,17 +1,18 @@
 import { useState } from 'react'
 import { Check, Code, TrashBin, Xmark } from '@gravity-ui/icons'
-import { Button, Dialog, Flex, Icon, SegmentedRadioGroup, Switch, Text } from '@gravity-ui/uikit'
-import type { StyleSupport } from '../../../protocol.js'
-import type { HostUpdate } from '../../api.js'
+import { Alert, Button, Dialog, Flex, Icon, SegmentedRadioGroup, Spin, Switch, Text } from '@gravity-ui/uikit'
+import type { HostUpdate, View } from '../../api.js'
 import { t } from '../../i18n.js'
-import type { Draft, SavedStyle, StyleChange, StyleView } from '../../style-model.js'
+import type { SavedStyle } from '../../../style.js'
+import type { Draft, StyleChange, StyleView } from '../../style-model.js'
 import { HostUpdateDialog } from '../HostSetup/HostUpdateDialog.js'
 import { StyleExport } from './components/StyleExport/StyleExport.js'
 import './StylePanel.css'
 
 type Props = {
   styles?: StyleView
-  supported?: StyleSupport
+  host?: Extract<View, { type: 'agents' }>
+  onRetryBackup: () => void
   running: boolean
   hostUpdate?: HostUpdate
   onCheckHost: (manual: boolean) => void
@@ -23,7 +24,7 @@ type Props = {
 }
 
 export function StylePanel({
-  styles, supported, running, hostUpdate, onCheckHost, pending, error, onClearError, savedId, onChange,
+  styles, host, running, hostUpdate, onCheckHost, onRetryBackup, pending, error, onClearError, savedId, onChange,
 }: Props) {
   const [code, setCode] = useState<string>()
   const [deleting, setDeleting] = useState<string>()
@@ -33,7 +34,7 @@ export function StylePanel({
     ? t('styleSavePage')
     : t('styleSaveFor', { host: new URL(draft.url).host }))
   const busy = pending?.change.action
-  const updateHost = <HostUpdateDialog supported={supported} status={hostUpdate} onCheck={onCheckHost} />
+  const updateHost = <HostUpdateDialog supported={host && !!host.styleBackup} status={hostUpdate} onCheck={onCheckHost} />
   const cancelDelete = () => {
     if (busy === 'remove') return
     setDeleting(undefined)
@@ -52,7 +53,7 @@ export function StylePanel({
     <StyleExport
       style={style}
       disabled={!!pending} loading={pending?.id === style.id && busy === 'stylus'}
-      onStylus={supported ? () => onChange(style.id, { action: 'stylus' }) : undefined}
+      onStylus={host?.styles ? () => onChange(style.id, { action: 'stylus' }) : undefined}
     />
   )
   return (
@@ -172,13 +173,29 @@ export function StylePanel({
               }}
             />
           </Dialog>
-          {!styles.saved.length && (
+          {!styles.saved.length && !styles.backup && (
             <Flex direction="column" gap="spacing-1">
               <Text color="secondary">{t('stylesEmpty', { host: new URL(styles.origin).host })}</Text>
               <Text color="secondary" variant="caption-2">{running ? t('styleHint') : t('styleStart')}</Text>
             </Flex>
           )}
         </>
+      )}
+      {styles?.backup === 'loading' && (
+        <Flex gap="spacing-2" alignItems="center" role="status" aria-busy>
+          <Spin size="xs" />
+          <Text color="secondary">{t('styleBackupLoading')}</Text>
+        </Flex>
+      )}
+      {(styles?.backup === 'failed' || styles?.backup === 'retrying') && (
+        <Alert theme="warning" size="s" message={t('styleBackupFailed')}
+          actions={<Button size="s" loading={styles.backup === 'retrying'} onClick={onRetryBackup}>
+            {t('styleBackupRetry')}
+          </Button>}
+        />
+      )}
+      {host && !host.styleBackup && hostUpdate?.state !== 'ready' && !!styles?.saved.length && (
+        <Text color="secondary" variant="caption-2">{t('styleBackupUpdate')}</Text>
       )}
       {hostUpdate?.state === 'ready' && running && (
         <Text color="positive" role="status">{t('hostUpdated')}. {t('hostNextSession')}</Text>

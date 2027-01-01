@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile, rm, stat, utimes } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { tools } from '../host/tools.ts'
@@ -195,15 +195,25 @@ test('UserCSS хост отдаёт только один стиль по вре
   await assert.rejects(fetch(url))
 })
 
-test('Native Messaging → PTY → MCP → ответ расширения', { timeout: 15000 }, async (t) => {
+test('Native Messaging → PTY → MCP для новых и возобновлённых сессий', { timeout: 45000 }, async (t) => {
   const root = await mkdtemp(resolve('.test-host-'))
   const agents = ['codex', 'claude', 'pi', 'opencode']
   for (const agent of agents) {
     await writeFile(
       join(root, agent),
       `#!/bin/sh
+if [ "$*" = "session list --format json" ]; then
+  IFS= read -r sessions < "$HOME/sessions"
+  if [ "$sessions" = "fail" ]; then
+    echo "private conversation from stderr" >&2
+    exit 7
+  fi
+  printf '%s\\n' "$sessions"
+  exit 0
+fi
 printf '%s\\n' "$@" > "$HOME/args"
 printf '%s\\n' "$OPENCODE_CONFIG_CONTENT" > "$HOME/config"
+pwd > "$HOME/cwd"
 printf 'BRIDGE %s %s\\n' "$RIGHTHAND_SOCKET" "$RIGHTHAND_SESSION"
 read value
 echo "reply $value"
@@ -213,8 +223,9 @@ echo "reply $value"
   }
   const host = spawn(process.execPath, ['dist/host/native.js'], {
     env: { ...process.env, HOME: root, PATH: root, OPENCODE_CONFIG_CONTENT: '{}' },
-    stdio: ['pipe', 'pipe', 'inherit'],
   })
+  let errors = ''
+  host.stderr.setEncoding('utf8').on('data', (data) => { errors += data })
   t.after(async () => {
     host.stdin.end()
     await rm(root, { recursive: true, force: true })
@@ -242,29 +253,173 @@ echo "reply $value"
     assert.equal(value?.type, type, JSON.stringify(value))
     return value
   }
-  assert.deepEqual((await next('agents')).agents, agents)
+  const hello = await next('agents')
+  assert.deepEqual(hello.agents, agents)
+  assert.equal(hello.resume, true)
+  assert.equal(hello.styleBackup, true)
+  await t.test('Копия тем больше одного кадра, независимые изменения и защита повреждённого файла', async () => {
+    const file = join(root, '.local/righthand/styles.json')
+    const sync = async (styles, changed, restore = false, status = 'done') => {
+      const id = crypto.randomUUID()
+      if (Array.isArray(changed)) changed = Object.fromEntries(changed.map((key) => [key, 'all']))
+      send({ type: 'styleBackup', id, styles, changed, restore })
+      const restored = []
+      for (;;) {
+        const reply = await next('styleBackup')
+        assert.equal(reply.id, id)
+        assert.ok(Buffer.byteLength(JSON.stringify(reply)) < 1024 * 1024)
+        if (reply.status !== 'style') {
+          assert.equal(reply.status, status)
+          return restored
+        }
+        restored.push(reply.style)
+      }
+    }
+    assert.deepEqual(await sync([], [], true), [])
+    await assert.rejects(stat(file), { code: 'ENOENT' })
+    const entries = Array.from({ length: 18 }, (_, i) => ({
+      id: crypto.randomUUID(), name: 'Theme ' + i, url: 'https://test.example/', scope: 'site',
+      css: '/*' + 'x'.repeat(62000) + '*/ body { color: silver !important; }', enabled: i % 2 === 0,
+    }))
+    assert.ok(Buffer.byteLength(JSON.stringify(entries)) > 1024 * 1024)
+    assert.deepEqual(await sync(entries, entries.map((style) => style.id)), [])
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
+    assert.deepEqual(await sync([], [], true), entries)
+    const [first, second] = entries
+    await sync([{ ...second, enabled: true }], [first.id, second.id])
+    await sync(entries, [])
+    const remaining = await sync([], [], true)
+    assert.equal(remaining.length, entries.length - 1)
+    assert.deepEqual(remaining[0], { ...second, enabled: true })
+    const good = await readFile(file, 'utf8')
+    await sync([{ ...second, url: 'file:///tmp/' }], [second.id], false, 'error')
+    assert.equal(await readFile(file, 'utf8'), good)
+    for (const bad of ['{', '{"version":2,"styles":[]}', JSON.stringify({ version: 1, styles: [first, first] })]) {
+      await writeFile(file, bad)
+      await sync([], [], true, 'error')
+      await sync([first], [first.id], false, 'error')
+      assert.equal(await readFile(file, 'utf8'), bad)
+    }
+    await writeFile(file, good)
+    await sync([], entries.map(({ id }) => id))
+    assert.deepEqual(await sync([], [], true), [])
+
+    const original = entries.slice(0, 3).map((style) => ({ ...style, css: 'h1 {color:red}' }))
+    const [a, b, c] = original
+    await sync(original, original.map(({ id }) => id))
+    const merged = { ...a, id: crypto.randomUUID(), name: 'Merged' }
+    const updated = { ...c, css: 'h1 {color:blue}' }
+    await sync([merged], { [a.id]: 'all', [b.id]: 'all', [merged.id]: { replaces: [crypto.randomUUID(), b.id] } })
+    assert.deepEqual(await sync([], [], true), [merged, c])
+    await sync([merged, updated], { [c.id]: ['css'] })
+    const another = { ...a, id: crypto.randomUUID(), url: 'https://other.example/' }
+    await sync([a, b, { ...c, enabled: false }, another], { [another.id]: 'all', [c.id]: ['enabled'] })
+    const afterMerge = [merged, { ...updated, enabled: false }, another]
+    assert.deepEqual(await sync([], [], true), afterMerge)
+
+    const lock = join(root, '.local/righthand/.styles.lock')
+    const abandoned = join(lock, crypto.randomUUID())
+    await mkdir(lock)
+    await writeFile(abandoned, '{')
+    await utimes(abandoned, 1, 1)
+    const simultaneous = [a, b].map((item) => {
+      const { id } = item
+      send({ type: 'styleBackup', id, styles: [item], changed: { [id]: 'all' }, restore: false })
+      return id
+    })
+    const replies = [await next('styleBackup'), await next('styleBackup')]
+    assert.deepEqual(replies.map((reply) => reply.id).sort(), simultaneous.sort())
+    assert.ok(replies.every((reply) => reply.status === 'done'))
+    const combined = await sync([], [], true)
+    assert.deepEqual(combined.slice(0, 3), afterMerge)
+    assert.deepEqual(new Set(combined.slice(3)), new Set([a, b]))
+    const final = { ...a, id: crypto.randomUUID(), name: 'Final' }
+    const edits = {
+      [merged.id]: 'all', [c.id]: 'all', [final.id]: { replaces: [c.id, crypto.randomUUID()] },
+    }
+    await sync([final], edits)
+    await sync([final], edits)
+    assert.deepEqual(await sync([], [], true), [final, ...combined.slice(2)])
+  })
   send({ type: 'start', agent: 'codex', cwd: 'relative' })
   assert.equal((await next('startError')).reason, 'absolutePath')
-  let previous
-  for (const [agent, cwd] of [
+  send({ type: 'resume', agent: 'claude', cwd: join(root, 'missing') })
+  assert.equal((await next('startError')).reason, 'directoryRequired')
+  send({ type: 'resume', agent: 'opencode', cwd: '' })
+  assert.equal((await next('startError')).reason, 'openCodeTarget')
+  for (const [agent, invalid] of [
+    ['codex', '--last'], ['pi', '/tmp/other.jsonl'], ['claude', ['--resume']], ['opencode', 'ses_ a'],
+  ]) {
+    send({ type: 'resume', agent, cwd: '', id: invalid })
+    assert.equal((await next('startError')).reason, 'invalidSessionId')
+  }
+  const workspaces = join(root, '.local/righthand/workspace')
+  const newFolders = new Set()
+  const bridgeIds = new Set()
+  const openCodeId = 'ses_BW27MASC5M'
+  const history = join(root, 'sessions')
+  const latest = { type: 'resume', agent: 'opencode', cwd: root }
+  await writeFile(history, '')
+  send(latest)
+  assert.equal((await next('startError')).reason, 'openCodeNoSession')
+  await writeFile(history, 'private conversation title')
+  send(latest)
+  assert.equal((await next('startError')).reason, 'openCodeListFailed')
+  await t.waitFor(() => assert.match(errors, /invalid session metadata/))
+  await writeFile(history, 'fail')
+  send(latest)
+  assert.equal((await next('startError')).reason, 'openCodeListFailed')
+  await t.waitFor(() => assert.match(errors, /session list exited with 7/))
+  assert.doesNotMatch(errors, /private conversation/)
+  const other = { id: 'ses_other', directory: join(root, 'other'), updated: 9 }
+  await writeFile(history, JSON.stringify([other]))
+  send(latest)
+  assert.equal((await next('startError')).reason, 'openCodeNoSession')
+  await writeFile(history, JSON.stringify([
+    other,
+    { id: openCodeId, directory: root, updated: 2 },
+    { id: 'ses_latest', directory: root, updated: 5 },
+  ]))
+  for (const [agent, cwd, resumeArgs, conversationId] of [
     ['codex', ''],
     ['claude', root],
     ['pi', ''],
     ['opencode', ''],
     ['codex', root],
+    ['codex', '', ['-c', 'tui.resume_cwd="session"', 'resume', '--all']],
+    ['codex', root, ['resume']],
+    ['codex', '', ['-c', 'tui.resume_cwd="session"', 'resume', id], id],
+    ['claude', root, ['--resume']],
+    ['claude', root, ['--resume', id], id],
+    ['pi', root, ['--resume']],
+    ['pi', root, ['--session', id], id],
+    ['opencode', root, ['--session', 'ses_latest']],
+    ['opencode', root, ['--session', openCodeId], openCodeId],
+    ['opencode', '', ['--session', openCodeId], openCodeId],
   ]) {
-    send({ type: 'start', agent, cwd })
+    send({ type: resumeArgs ? 'resume' : 'start', agent, cwd, id: conversationId })
     const session = await next('started')
     assert.equal(session.agent, agent)
+    assert.equal(session.resumed, !!resumeArgs)
     if (cwd) assert.equal(session.cwd, cwd)
-    else assert.ok(session.cwd.startsWith(join(root, '.local/righthand/workspace/')))
-    assert.notEqual(previous, session.cwd)
-    previous = session.cwd
+    else if (resumeArgs) assert.equal(session.cwd, workspaces)
+    else {
+      assert.ok(session.cwd.startsWith(workspaces + '/'))
+      assert(!newFolders.has(session.cwd))
+      newFolders.add(session.cwd)
+    }
     let output = ''
     while (!output.includes('\n')) output += (await next('data')).data
     assert.match(output.trim(), /^BRIDGE \S+ \S+$/)
+    assert.equal((await readFile(join(root, 'cwd'), 'utf8')).trim(), session.cwd)
+    send({ type: 'resume', agent, cwd })
+    assert.equal((await next('startError')).reason, 'agentRunning')
     const args = (await readFile(join(root, 'args'), 'utf8')).trim().split('\n').filter(Boolean)
+    if (resumeArgs) assert.deepEqual(args.splice(-resumeArgs.length), resumeArgs)
     const command = [process.execPath, resolve('dist/host/mcp.js'), ...output.trim().split(' ').slice(1)]
+    assert(!bridgeIds.has(command.at(-1)))
+    assert.notEqual(command.at(-1), conversationId)
+    bridgeIds.add(command.at(-1))
     if (agent === 'codex') {
       assert.deepEqual(args, [
         '-c',
@@ -311,4 +466,5 @@ echo "reply $value"
     }
     assert.match(reply, /reply OK/)
   }
+  assert.equal((await readdir(workspaces)).length, newFolders.size)
 })

@@ -12,7 +12,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { chromium } from 'playwright'
 import { githubInstaller } from './github-install.mjs'
 
-async function openExtension(t, install, { flags = [], ignoreDefaultArgs } = {}) {
+async function openExtension(t, install, { flags = [], ignoreDefaultArgs, unpacked = false } = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'righthand-browser-')))
   let ctx
   t.after(async () => {
@@ -29,9 +29,16 @@ async function openExtension(t, install, { flags = [], ignoreDefaultArgs } = {})
     headless: true,
     channel: 'chromium',
     executablePath: process.env.CHROMIUM_PATH,
-    ignoreDefaultArgs,
-    args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir, ...flags],
+    ignoreDefaultArgs: unpacked ? ['--disable-extensions'] : ignoreDefaultArgs,
+    args: unpacked ? ['--enable-unsafe-extension-debugging'] :
+      ['--disable-extensions-except=' + dir, '--load-extension=' + dir, ...flags],
   })
+  if (unpacked) {
+    // Chrome can only uninstall extensions installed as unpacked, not those forced by command-line flags.
+    const cdp = await ctx.browser().newBrowserCDPSession()
+    await cdp.send('Extensions.loadUnpacked', { path: dir })
+    await cdp.detach()
+  }
   const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
   const id = new URL(worker.url()).hostname
   const panel = await ctx.newPage()
@@ -57,7 +64,10 @@ read value
   assert.deepEqual(registration.allowed_origins, ['chrome-extension://' + id + '/'])
   if (options?.styles) {
     // Load records from an earlier release through the worker's normal cold start.
-    await panel.evaluate((styles) => chrome.storage.local.set({ styles }), options.styles)
+    await panel.evaluate(async (styles) => {
+      await chrome.storage.local.remove('styleBackup')
+      await chrome.storage.local.set({ styles })
+    }, options.styles)
     const cdp = await ctx.newCDPSession(panel)
     await cdp.send('ServiceWorker.enable')
     await cdp.send('ServiceWorker.stopAllWorkers')
@@ -65,7 +75,12 @@ read value
     await panel.reload({ waitUntil: 'domcontentloaded' })
   }
   await panel.locator('#start').click()
-  await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-GitHub-CLI' }).waitFor()
+  try {
+    await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-GitHub-CLI' }).waitFor()
+  } catch (reason) {
+    t.diagnostic('Test panel: ' + (await panel.locator('body').innerText()).slice(0, 500))
+    throw reason
+  }
 
   const host = join(home, '.local/righthand/host')
   const [socket, session] = (await readFile(join(home, 'bridge'), 'utf8')).trim().split('\n')
@@ -81,7 +96,7 @@ read value
     assert.ok(!result.isError, result.content[0].text)
     return JSON.parse(result.content[0].text)
   }
-  return { ctx, panel, call, style }
+  return { home, id, ctx, panel, call, style }
 }
 
 test('После установки из GitHub Chrome подключается к хосту и открывает вкладки через MCP', async (t) => {
@@ -209,6 +224,165 @@ test('Первое подключение, отказ для чужого ID и 
   })
 })
 
+test('После переустановки и перезапуска расширения Resume открывает выбор или указанный диалог с новым MCP', async (t) => {
+  let install
+  const { home, panel, ctx } = await openExtension(t, async (home) => {
+    for (const agent of ['codex', 'claude']) {
+      await writeFile(join(home, agent), `#!/bin/sh
+printf '%s\\n' "$RIGHTHAND_SOCKET" "$RIGHTHAND_SESSION" "$PWD" "$@" > "$HOME/command"
+echo Ready-to-resume
+read value
+`, { mode: 0o700 })
+    }
+    install = await githubInstaller(home)
+    install()
+    return join(home, '.local/righthand/extension')
+  })
+  const ready = panel.locator('.xterm-rows').filter({ hasText: 'Ready-to-resume' })
+  const launch = async (id) => {
+    await panel.locator(id).click()
+    await ready.waitFor()
+    return (await readFile(join(home, 'command'), 'utf8')).trim().split('\n')
+  }
+  const stop = async () => {
+    await panel.locator('#stop').click()
+    await panel.getByRole('dialog').getByRole('button', { name: 'End session' }).click()
+    await panel.locator('#start').waitFor()
+  }
+  const select = async (name) => {
+    await panel.locator('#agent').click()
+    await panel.getByRole('option', { name, exact: true }).click()
+  }
+  const resume = panel.getByRole('radio', { name: 'Resume', exact: true })
+  await select('Claude Code')
+  const [, original, folder] = await launch('#start')
+  assert.ok(folder.startsWith(join(home, '.local/righthand/workspace/')))
+  await writeFile(join(folder, 'domains.txt'), 'example.org')
+  await t.waitFor(async () => {
+    const saved = await panel.evaluate(() => chrome.storage.local.get('sessionFolders'))
+    assert.deepEqual(saved.sessionFolders, { claude: folder })
+  })
+  const cdp = await ctx.newCDPSession(panel)
+  await cdp.send('ServiceWorker.enable')
+  await cdp.send('ServiceWorker.stopAllWorkers')
+  await cdp.detach()
+  install()
+  await panel.reload({ waitUntil: 'domcontentloaded' })
+  await panel.locator('#start').waitFor()
+  await resume.click()
+  await select('Claude Code')
+  assert.equal(await panel.locator('#cwd').inputValue(), folder)
+  const id = crypto.randomUUID()
+  await panel.locator('#resume-id').fill(id)
+  const [, next, cwd, ...args] = await launch('#resume')
+  assert.equal(cwd, folder)
+  assert.equal(await readFile(join(cwd, 'domains.txt'), 'utf8'), 'example.org')
+  assert.notEqual(next, original)
+  assert.deepEqual(args.slice(-2), ['--resume', id])
+  await stop()
+  await resume.click()
+  await select('Codex')
+  assert.equal(await panel.locator('#cwd').inputValue(), '')
+  assert.equal(await panel.locator('#resume-id').inputValue(), '')
+  await panel.getByRole('button', { name: 'Choose session' }).waitFor()
+  await panel.locator('#resume-id').fill('--last')
+  await panel.locator('#resume').click()
+  await panel.getByText(/Enter a valid session ID/).waitFor()
+  await panel.locator('#resume-id').fill('')
+  const [socket, session, , ...flags] = await launch('#resume')
+  assert.deepEqual(flags.slice(-2), ['resume', '--all'])
+  const stored = await panel.evaluate(() => chrome.storage.local.get(null))
+  assert.deepEqual(stored.sessionFolders, { claude: folder })
+  for (const secret of [original, next, session, id, 'Ready-to-resume'])
+    assert.ok(!JSON.stringify(stored).includes(secret))
+
+  const client = new Client({ name: 'resume', version: '1' })
+  const host = join(home, '.local/righthand/host')
+  await client.connect(new StdioClientTransport({
+    command: join(host, 'node'), args: [join(host, 'mcp.js'), socket, session],
+  }))
+  t.after(() => client.close())
+  await ctx.route('https://rh.test/**', (route) => route.fulfill({
+    contentType: 'text/html', body: '<title>Domains</title><p>Current page</p>',
+  }))
+  const page = await ctx.newPage()
+  await page.goto('https://rh.test/domains')
+  await panel.locator('#title').filter({ hasText: 'Domains' }).waitFor()
+  const result = await client.callTool({ name: 'read_page', arguments: {} })
+  assert.match(result.content[0].text, /Current page/)
+  await stop()
+  await panel.locator('#cwd').fill(home)
+  await launch('#start')
+  await stop()
+  await resume.click()
+  assert.equal(await panel.locator('#cwd').inputValue(), '')
+  await panel.getByRole('button', { name: 'Last folder' }).click()
+  assert.equal(await panel.locator('#cwd').inputValue(), home)
+  await panel.getByRole('radio', { name: 'New session' }).click()
+  assert.equal(await panel.locator('#cwd').inputValue(), home)
+})
+
+test('Старый хост не начинает новый диалог вместо Resume', async (t) => {
+  const { ctx, panel } = await openExtension(t)
+  await panel.getByText('Connect your computer').waitFor()
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(() => {
+    self.commands = []
+    chrome.runtime.connectNative = () => ({
+      onMessage: { addListener(fn) {
+        self.emit = fn
+        self.hello = () => fn({ type: 'agents', agents: ['codex', 'opencode'], styles: 'crud', resume: self.updated })
+        if (!self.delay) self.hello()
+      } },
+      disconnect() {},
+      onDisconnect: { addListener() {} },
+      postMessage(message) { self.commands.push(message) },
+    })
+  })
+  await panel.locator('#retry').click()
+  await panel.getByRole('radio', { name: 'Resume', exact: true }).click()
+  await panel.getByText(/Update the local host to resume/).waitFor()
+  await panel.getByText(/enter \/resume/).waitFor()
+  assert.match(await panel.locator('code').innerText(), /install\.sh' \| sh -s -- --update$/)
+  assert.equal(await panel.locator('#start, #resume').count(), 0)
+  const check = panel.getByRole('button', { name: 'Check connection' })
+  await check.click()
+  await panel.getByText(/Update not detected/).waitFor()
+  await worker.evaluate(() => { self.delay = true })
+  await check.click()
+  await panel.locator('.launch [aria-busy=true]').first().waitFor()
+  await worker.evaluate(() => { self.updated = true; self.hello() })
+  await panel.locator('#resume').waitFor()
+  assert.deepEqual(await worker.evaluate(() => self.commands), [])
+  await panel.locator('#resume').click()
+  await t.waitFor(async () => assert.deepEqual(await worker.evaluate(() => self.commands), [
+    { type: 'resume', agent: 'codex', cwd: '' },
+  ]))
+  await worker.evaluate(() => {
+    self.emit({ type: 'startError', reason: 'directoryRequired' })
+  })
+  await panel.locator('#agent').click()
+  await panel.getByRole('option', { name: 'OpenCode' }).click()
+  assert.ok(await panel.locator('#resume').isDisabled())
+  await panel.locator('#cwd').fill('/old')
+  await panel.getByRole('button', { name: 'Resume latest session' }).click()
+  await t.waitFor(async () => assert.deepEqual(await worker.evaluate(() => self.commands.at(-1)), {
+    type: 'resume', agent: 'opencode', cwd: '/old',
+  }))
+  await worker.evaluate(() => self.emit({ type: 'startError', reason: 'openCodeNoSession' }))
+  await panel.getByText(/No OpenCode sessions in this folder/).waitFor()
+  assert.equal(await panel.locator('#cwd').inputValue(), '/old')
+  await panel.locator('#resume-id').fill('ses_old')
+  await panel.locator('#resume').click()
+  await t.waitFor(async () => assert.equal(await worker.evaluate(() => self.commands.at(-1).id), 'ses_old'))
+  await worker.evaluate(() => {
+    self.emit({ type: 'started', agent: 'opencode', cwd: '/old', resumed: true })
+    self.emit({ type: 'exit', code: 1 })
+  })
+  await panel.getByText('Session ended with code 1').waitFor()
+  assert.equal(await panel.locator('#resume-id').inputValue(), 'ses_old')
+})
+
 test('WebMCP от страницы не показывает недоступные инструменты или устаревшие ответы', async (t) => {
   const { ctx, panel } = await openExtension(t, undefined, { flags: ['--disable-blink-features=WebMCP,WebMCPTesting'] })
   await ctx.route('https://rh.test/**', (route) =>
@@ -304,7 +478,9 @@ test('WebMCP от страницы не показывает недоступн�
 for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
   test('Панель, разрешения, навигация и возврат в терминал — ' + locale, async (t) => {
     const dir = resolve('dist/extension')
+    const home = await mkdtemp(join(tmpdir(), 'righthand-locale-'))
     const ctx = await chromium.launchPersistentContext('', {
+      env: { ...process.env, HOME: home },
       channel: 'chromium',
       locale,
       headless: true,
@@ -315,7 +491,10 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
         '--enable-blink-features=WebMCP,WebMCPTesting',
       ],
     })
-    t.after(() => ctx.close())
+    t.after(async () => {
+      await ctx.close()
+      await rm(home, { recursive: true, force: true })
+    })
     const worker =
       ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 5000 }))
     const id = worker.url().split('/')[2]
@@ -340,12 +519,13 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
             self.receive = fn
             connections++
             if (connections === 2) fn({ type: 'agents', agents: ['claude'] })
-            if (connections === 3) fn({ type: 'agents', agents: ['claude', 'opencode'], styles: 'crud' })
+            if (connections === 3) fn({ type: 'agents', agents: ['claude', 'opencode'], styles: 'crud', styleBackup: true })
           },
         },
         disconnect() {},
         onDisconnect: { addListener(fn) { self.disconnectHost = fn } },
         postMessage(m) {
+          if (m.type === 'styleBackup') self.receive({ type: 'styleBackup', id: m.id, status: 'done' })
           if (m.type === 'input') self.lastInput = m.data
           if (m.type === 'start') {
             self.receive({ type: 'started', agent: m.agent, cwd: '/test' })
@@ -446,7 +626,7 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
         await panel.locator('.style-panel').waitFor({ state: 'hidden' })
         await worker.evaluate(() => {
           chrome.runtime.connectNative = self.connectMainHost
-          self.receive({ type: 'agents', agents: ['claude', 'opencode'], styles: 'crud' })
+          self.receive({ type: 'agents', agents: ['claude', 'opencode'], styles: 'crud', styleBackup: true })
         })
       })
     }
@@ -803,6 +983,141 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
   })
 }
 
+test('После полного удаления RightHand темы восстанавливаются до открытия панели', async (t) => {
+  const { home, id, ctx, panel, style } = await openAgent(t, { unpacked: true })
+  const root = join(home, '.local/righthand')
+  const backup = () => readFile(join(root, 'styles.json'), 'utf8').then(JSON.parse)
+  await ctx.route('https://theme.test/**', (route) => route.fulfill({
+    contentType: 'text/html', body: '<title>Shop</title><h1>Shop</h1>',
+  }))
+  const page = await ctx.newPage()
+  await page.goto('https://theme.test/product?token=private')
+  await panel.locator('#title').filter({ hasText: 'Shop' }).waitFor()
+  const base = await style('create', {
+    contextId: (await style('list')).contextId, name: 'Graphite', css: 'h1 {color:silver}',
+  })
+  const second = await style('create', {
+    contextId: base.contextId, name: 'Larger', css: 'h1 {font-size:70px}', scope: 'page', enabled: false,
+  })
+  const { styles } = await panel.evaluate(() => chrome.storage.local.get('styles'))
+  assert.deepEqual(await backup(), { version: 1, styles })
+  await style('preview', { contextId: second.contextId, name: 'Draft', css: 'h1 {color:green}' })
+  await panel.evaluate(() => chrome.storage.local.set({ screenshots: true, reinstallMarker: 'private' }))
+  assert.doesNotMatch(JSON.stringify(await backup()), /private|Draft|screenshots|sessionFolders/)
+  const cdp = await ctx.browser().newBrowserCDPSession()
+  await cdp.send('Extensions.uninstall', { id })
+  await page.goto('https://theme.test/product')
+  const color = () => page.locator('h1').evaluate((heading) => getComputedStyle(heading).color)
+  assert.equal(await color(), 'rgb(0, 0, 0)')
+  assert.deepEqual(await cdp.send('Extensions.loadUnpacked', { path: join(root, 'extension') }), { id })
+  await t.waitFor(async () => assert.equal(await color(), 'rgb(192, 192, 192)'), { timeout: 8000 })
+  assert.notEqual(await page.locator('h1').evaluate((heading) => getComputedStyle(heading).fontSize), '70px')
+  const reopened = await ctx.newPage()
+  reopened.setDefaultTimeout(6000)
+  await reopened.goto('chrome-extension://' + id + '/panel.html')
+  await page.bringToFront()
+  await reopened.locator('#title').filter({ hasText: 'Shop' }).waitFor()
+  const storage = await reopened.evaluate(() => chrome.storage.local.get(null))
+  assert.deepEqual(storage.styles, styles)
+  for (const key of ['screenshots', 'sessionFolders', 'reinstallMarker']) assert.equal(storage[key], undefined)
+  await reopened.locator('#styles').click()
+  await reopened.getByText('Graphite', { exact: true }).waitFor()
+  await reopened.getByText('Larger', { exact: true }).waitFor()
+
+  // Loading an unpacked build from a different folder changes its ID and requires host registration.
+  await cdp.send('Extensions.uninstall', { id })
+  await page.reload()
+  assert.equal(await color(), 'rgb(0, 0, 0)')
+  const replacement = await cdp.send('Extensions.loadUnpacked', { path: resolve('dist/extension') })
+  assert.notEqual(replacement.id, id)
+  const setup = await ctx.newPage()
+  setup.setDefaultTimeout(8000)
+  await setup.goto('chrome-extension://' + replacement.id + '/panel.html')
+  await setup.getByText(/different copy of RightHand/).waitFor()
+  assert.deepEqual(await backup(), { version: 1, styles })
+  const unexpected = []
+  await ctx.route('https://theme.test/unexpected', (route) => {
+    unexpected.push(route.request().url())
+    return route.abort()
+  })
+  const modified = {
+    ...styles[0], id: crypto.randomUUID(), name: 'External resource',
+    css: 'h1 { background-image: url("https://theme.test/unexpected") !important; color: red !important; }',
+  }
+  await writeFile(join(root, 'styles.json'), JSON.stringify({ version: 1, styles: [modified, ...styles] }))
+  execFileSync('/bin/sh', [resolve('dist/install.sh'), replacement.id], {
+    cwd: home, env: { HOME: home, PATH: home + ':/usr/bin:/bin' }, stdio: 'pipe',
+  })
+  await setup.locator('#retry').click()
+  await setup.locator('#start').waitFor()
+  await t.waitFor(async () => assert.equal(await color(), 'rgb(192, 192, 192)'), { timeout: 8000 })
+  assert.deepEqual(await setup.evaluate(async () => (await chrome.storage.local.get('styles')).styles.slice(1)), styles)
+  assert.equal(await page.locator('h1').evaluate((node) => getComputedStyle(node).backgroundImage), 'none')
+  assert.deepEqual(unexpected, [])
+  await cdp.detach()
+})
+
+test('Сбой копирования сохраняет локальные изменения, повтор и удаление последней темы', async (t) => {
+  const { home, ctx, panel, style } = await openAgent(t)
+  const path = join(home, '.local/righthand/styles.json')
+  await ctx.route('https://theme.test/**', (route) => route.fulfill({
+    contentType: 'text/html', body: '<title>Backup</title><h1>Test</h1>',
+  }))
+  const page = await ctx.newPage()
+  await page.goto('https://theme.test/')
+  await panel.locator('#title').filter({ hasText: 'Backup' }).waitFor()
+  await writeFile(path, 'broken')
+  const entry = await style('create', {
+    contextId: (await style('list')).contextId, name: 'Graphite', css: 'h1 {color:silver}',
+  })
+  await panel.locator('#styles').click()
+  const warning = panel.getByText(/Couldn’t read or update the backup/)
+  await warning.waitFor()
+  assert.equal(await readFile(path, 'utf8'), 'broken')
+  const local = () => panel.evaluate(() => chrome.storage.local.get(['styles', 'styleBackup']))
+  const pending = await local()
+  assert.deepEqual(pending.styleBackup.changed, { [entry.style.id]: 'all' })
+  assert.equal(pending.styles[0].name, 'Graphite')
+  await writeFile(path, JSON.stringify({ version: 1, styles: [] }))
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(() => {
+    const set = chrome.storage.local.set.bind(chrome.storage.local)
+    chrome.storage.local.set = async (data) => {
+      if (data.styleBackup) {
+        chrome.storage.local.set = set
+        await new Promise((resolve) => { self.finishBackup = resolve })
+      }
+      return set(data)
+    }
+  })
+  const retry = panel.getByRole('button', { name: 'Retry' })
+  const size = await warning.boundingBox()
+  await retry.click()
+  await t.waitFor(async () => assert.ok(await worker.evaluate(() => !!self.finishBackup)))
+  assert.ok(await retry.isDisabled())
+  assert.deepEqual(await warning.boundingBox(), size)
+  await worker.evaluate(() => self.finishBackup())
+  const backedUp = async () => JSON.parse(await readFile(path, 'utf8')).styles
+  await t.waitFor(async () => assert.deepEqual(await backedUp(), pending.styles))
+  await warning.waitFor({ state: 'hidden' })
+  await panel.locator('label[for="style-' + entry.style.id + '"]').click()
+  await t.waitFor(async () => assert.equal((await backedUp())[0].enabled, false))
+  const before = await readFile(path, 'utf8')
+  await writeFile(path, 'broken')
+  await panel.getByRole('button', { name: 'Delete style' }).click()
+  await panel.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
+  await warning.waitFor()
+  assert.deepEqual((await local()).styles, [])
+  await writeFile(path, before)
+  const cdp = await ctx.newCDPSession(panel)
+  await cdp.send('ServiceWorker.enable')
+  await cdp.send('ServiceWorker.stopAllWorkers')
+  await cdp.detach()
+  await panel.reload({ waitUntil: 'domcontentloaded' })
+  await t.waitFor(async () => assert.deepEqual(await backedUp(), []))
+  assert.deepEqual((await local()).styles, [])
+})
+
 test('Стили сайта — перенос правила с главной на карточки в панели и по MCP', async (t) => {
   const origin = 'https://www.shop.test'
   const home = {
@@ -813,7 +1128,9 @@ test('Стили сайта — перенос правила с главной 
     id: crypto.randomUUID(), name: 'Large text', css: 'h1 { font-size: 40px !important; }',
     url: origin + '/search/', scope: 'section', enabled: false,
   }
-  const { ctx, panel, style } = await openAgent(t, { styles: [home, section] })
+  const { home: profileHome, ctx, panel, style } = await openAgent(t, { styles: [home, section] })
+  const backedUp = async () => JSON.parse(await readFile(join(profileHome, '.local/righthand/styles.json'), 'utf8')).styles
+  await t.waitFor(async () => assert.deepEqual(await backedUp(), [home, section]))
   await ctx.route('https://*.test/**', (route) => route.fulfill({
     contentType: 'text/html',
     body: '<title>Shop</title><h1>Shop</h1><a href="/catalog/123/detail.aspx">Product</a>',
@@ -850,6 +1167,7 @@ test('Стили сайта — перенос правила с главной 
   const changed = await style('update', { contextId, styleId: section.id, scope: 'site' })
   assert.equal(changed.style.matchesPage, true)
   assert.deepEqual(await stored(), [site, { ...section, url: home.url, scope: 'site' }])
+  assert.deepEqual(await backedUp(), await stored())
   await apply.waitFor({ state: 'hidden' })
   const second = await ctx.newPage()
   await second.goto(origin + '/catalog/789/detail.aspx')
@@ -873,7 +1191,10 @@ test('Проверка обновления хоста сохраняет тек
         onMessage: {
           addListener(fn) {
             state.send = fn
-            state.hello = () => fn({ type: 'agents', agents: ['codex'], styles: self.installed })
+            state.hello = () => fn({
+              type: 'agents', agents: ['codex'], styles: self.installed === true ? true : 'crud',
+              styleBackup: self.installed === 'updated',
+            })
             if (!self.delay) state.hello()
           },
         },
@@ -881,6 +1202,7 @@ test('Проверка обновления хоста сохраняет тек
         disconnect() { state.closed = true },
         postMessage(input) {
           state.messages.push(input)
+          if (input.type === 'styleBackup') state.send({ type: 'styleBackup', id: input.id, status: 'done' })
           if (input.type === 'start') {
             self.primary = state
             state.send({ type: 'started', agent: 'codex', cwd: '/test' })
@@ -916,7 +1238,7 @@ test('Проверка обновления хоста сохраняет тек
   assert.ok(await terminal.evaluate((node) => node.isConnected))
   await worker.evaluate(() => {
     self.delay = false
-    self.installed = 'crud'
+    self.installed = 'updated'
   })
   await panel.evaluate(() => window.dispatchEvent(new Event('focus')))
   await dialog.getByText('Host updated', { exact: true }).waitFor()
@@ -938,7 +1260,7 @@ test('Проверка обновления хоста сохраняет тек
 
   // The user can close the popup before running the installer, leaving no panel to report success.
   await worker.evaluate(() => {
-    self.installed = true
+    self.installed = 'crud'
     self.primary.hello()
   })
   await panel.getByRole('button', { name: 'Update host' }).waitFor()
@@ -946,7 +1268,7 @@ test('Проверка обновления хоста сохраняет тек
   await panel.locator('.style-panel').waitFor({ state: 'hidden' })
   await worker.evaluate(() => {
     self.beforeUpdate = self.primary
-    self.installed = 'crud'
+    self.installed = 'updated'
     self.primary.send({ type: 'exit', code: 0 })
   })
   await panel.locator('#start').click()
@@ -969,7 +1291,8 @@ test('Стили через MCP — слияние старых стилей с�
   }
   const other = { ...base, id: crypto.randomUUID(), url: 'https://reg.ru/' }
   const styles = [base, header, other]
-  const { ctx, panel, call, style } = await openAgent(t, { styles })
+  const { home: profileHome, ctx, panel, call, style } = await openAgent(t, { styles })
+  const backedUp = async () => JSON.parse(await readFile(join(profileHome, '.local/righthand/styles.json'), 'utf8')).styles
   await ctx.route(origin + '/**', (route) => route.fulfill({
     contentType: 'text/html', body: '<title>Domains</title><header>Title</header>',
   }))
@@ -1013,6 +1336,7 @@ test('Стили через MCP — слияние старых стилей с�
   assert.equal(failed.isError, true)
   assert.match(failed.content[0].text, /Merge storage full/)
   assert.deepEqual(await stored(), styles)
+  assert.deepEqual(await backedUp(), styles)
   await expectHeader(home, gray)
   await expectHeader(whois, white)
   const merged = await style('merge', merge)
@@ -1026,6 +1350,7 @@ test('Стили через MCP — слияние старых стилей с�
   const css = base.css + '\n' + header.css
   assert.equal((await style('get', { styleId })).style.css, css)
   assert.deepEqual(await stored(), [{ ...base, id: styleId, name: merge.name, css }, other])
+  assert.deepEqual(await backedUp(), await stored())
   await expectHeader(home, white)
   await expectHeader(whois, white)
   assert.equal((await call('style.get', { styleId: header.id })).isError, true)

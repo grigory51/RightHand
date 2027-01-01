@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createDraft, createStyle, matchesPage, mergeStyles, siteStyles, userCss } from '../extension/style-model.ts'
+import { createDraft, createStyle, matchesPage, mergeStyles, siteStyles, trackChanges, userCss } from '../extension/style-model.ts'
 
 test('Новый стиль и UserCSS охватывают все пути только на исходном сайте', () => {
   const page = 'https://name:mode@rh.test:8443/docs/first.html?auth=private#footer'
@@ -57,6 +57,10 @@ test('Слияние переносит правила со всех путей 
   assert.equal(matchesPage(header, page), false)
   const { style, next } = mergeStyles(original, page, [header.id, base.id], 'Тёмная тема')
   assert.deepEqual(next, [unrelated, style, other])
+  const changed = trackChanges(original, next, {})
+  assert.deepEqual(changed, { [style.id]: { replaces: [header.id] }, [header.id]: 'all', [base.id]: 'all' })
+  const again = mergeStyles(next, page, [style.id, unrelated.id], 'Combined')
+  assert.deepEqual(trackChanges(next, again.next, changed)[again.style.id], { replaces: [style.id, header.id] })
   assert.equal(style.name, 'Тёмная тема')
   assert.ok(!original.some((entry) => entry.id === style.id))
   assert.equal(style.css, base.css + '\n' + header.css)

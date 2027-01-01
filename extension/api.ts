@@ -1,5 +1,6 @@
-import type { Client, Server } from '../protocol.js'
-import type { SavedStyle, StyleChange, StyleView } from './style-model.js'
+import type { Agent, Client, Server } from '../protocol.js'
+import type { SavedStyle, StyleChanges } from '../style.js'
+import type { StyleChange, StyleView } from './style-model.js'
 export type Tab = {
   id: number
   windowId: number
@@ -29,10 +30,11 @@ export type HostUpdate =
 export type Session = Extract<Server, { type: 'started' }> & {
   size?: Pick<Extract<Client, { type: 'resize' }>, 'cols' | 'rows'>
 }
+export type SessionFolders = Partial<Record<Agent, string>>
 export type UI =
-  | Exclude<Client, { type: 'usercss' }>
+  | Exclude<Client, { type: 'usercss' | 'styleBackup' }>
   | { type: 'style'; id: string; revision: number; requestId: string; change: StyleChange }
-  | { type: 'pick' | 'retry' }
+  | { type: 'pick' | 'retry' | 'retryStyleBackup' }
   | { type: 'checkHostUpdate'; manual: boolean }
   | { type: 'finishPick'; save: boolean }
   | { type: 'dismissToolError'; id: string }
@@ -40,7 +42,7 @@ export type UI =
   | { type: 'deny' | 'allow'; id: string }
   | { type: 'settings'; change: SettingsChange }
 export type View =
-  | Exclude<Server, { type: 'started' | 'usercss' }>
+  | Exclude<Server, { type: 'started' | 'usercss' | 'styleBackup' }>
   | { type: 'styleResult'; requestId: string; error?: string }
   | Session
   | { type: 'hostDisconnected'; reason: string }
@@ -48,6 +50,7 @@ export type View =
   | {
       type: 'view'
       settings: Settings
+      sessionFolders: SessionFolders
       title: string
       favIconUrl?: string
       revision: number
@@ -74,6 +77,8 @@ type Debuggee = { tabId: number }
 type InjectionTarget = Debuggee & { documentIds?: string[] }
 type StyleInjection = { target: InjectionTarget; css: string; origin: 'USER' }
 type RestoredStyles = { type: 'restoredStyles'; layers: string[] }
+export type StoredStyles = { styles: SavedStyle[] | null; styleBackup: { changed: StyleChanges; restore: boolean } | null }
+type StoredData = Settings | StoredStyles | { sessionFolders: SessionFolders }
 interface Browser {
   i18n: {
     getUILanguage(): string
@@ -88,6 +93,7 @@ interface Browser {
     onMessage: Event<[RestoredStyles, { tab?: Tab; frameId?: number; documentId?: string }]>
     onConnect: Event<[PanelPort | WebMcpPort]>
     onInstalled: Event<[]>
+    onStartup: Event<[]>
     getURL(path: string): string
     lastError?: { message: string }
   }
@@ -102,8 +108,8 @@ interface Browser {
   }
   storage: {
     local: {
-      get<T extends Settings | { styles: SavedStyle[] }>(defaults: T): Promise<T>
-      set(data: Settings | { styles: SavedStyle[] }): Promise<void>
+      get<T extends StoredData>(defaults: T): Promise<T>
+      set(data: StoredData): Promise<void>
     }
   }
   windows: { onFocusChanged: Event<[number]> }

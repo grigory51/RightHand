@@ -87,6 +87,9 @@ test('Установщик проверяет архив и привязывае
   const registrationFiles = [...files, join(host, 'righthand')]
   const registrations = () => Promise.all(registrationFiles.map((file) => readFile(file, 'utf8')))
   const original = await registrations()
+  const backupPath = join(home, '.local/righthand/styles.json')
+  const backup = JSON.stringify({ version: 1, styles: [] })
+  await writeFile(backupPath, backup)
   await writeFile(join(host, 'instructions.md'), 'previous build')
   execFileSync('/bin/sh', ['-s', '--', '--update'], {
     cwd: home,
@@ -95,6 +98,7 @@ test('Установщик проверяет архив и привязывае
     stdio: 'pipe',
   })
   assert.deepEqual(await registrations(), original)
+  assert.equal(await readFile(backupPath, 'utf8'), backup)
   assert.equal(await readFile(join(host, 'instructions.md'), 'utf8'), await readFile('host/instructions.md', 'utf8'))
   const frame = execFileSync(join(host, 'righthand'), [], {
     cwd: host,
@@ -103,7 +107,9 @@ test('Установщик проверяет архив и привязывае
     timeout: 5000,
   })
   assert.equal(frame.readUInt32LE(0), frame.length - 4)
-  assert.deepEqual(JSON.parse(frame.subarray(4)), { type: 'agents', agents: ['codex'], styles: 'crud' })
+  assert.deepEqual(JSON.parse(frame.subarray(4)), {
+    type: 'agents', agents: ['codex'], styles: 'crud', resume: true, styleBackup: true,
+  })
   const client = new Client({ name: 'installation-test', version: '1' })
   await client.connect(new StdioClientTransport({
     command: join(host, 'node'),

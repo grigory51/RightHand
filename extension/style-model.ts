@@ -1,17 +1,9 @@
-import type { StyleScope } from '../protocol.js'
+import type { SavedStyle, Style, StyleChanges, StyleScope } from '../style.js'
 
-export type Style = {
-  id: string
-  name: string
-  css: string
-  url: string
-  // Earlier builds also saved rules for directories.
-  scope: StyleScope | 'section'
-}
-export type SavedStyle = Style & { enabled: boolean }
 export type Draft = Style & { scope: StyleScope; visible: boolean }
 export type StyleView = {
   origin: string
+  backup?: 'loading' | 'retrying' | 'failed'
   saved: (SavedStyle & { matchesPage: boolean })[]
   draft?: Draft
 }
@@ -52,6 +44,42 @@ export function mergeStyles(
   const last = selected.at(-1)!
   const next = styles.flatMap((item) => item === last ? [merged] : selected.includes(item) ? [] : [item])
   return { style: merged, next }
+}
+
+export function trackChanges(saved: SavedStyle[], next: SavedStyle[], pending: StyleChanges): StyleChanges {
+  const before = new Map(saved.map((style) => [style.id, style]))
+  const changed = { ...pending }
+  let inserted: string | undefined
+  for (const style of next) {
+    const { id } = style
+    const previous = before.get(id)
+    before.delete(id)
+    if (!previous) {
+      inserted = id
+      changed[id] = 'all'
+      continue
+    }
+    // A toggle in another profile must not overwrite more recent CSS in the shared backup.
+    const edits = changed[id]
+    if (previous === style || (edits && !Array.isArray(edits))) continue
+    const fields = new Set(edits)
+    for (const key of ['name', 'css', 'scope', 'enabled'] as const) {
+      if (previous[key] !== style[key]) fields.add(key)
+    }
+    if (previous.url !== style.url) fields.add('scope')
+    if (fields.size) changed[id] = [...fields]
+  }
+  // Only a merge both removes and inserts styles. It occupies the last removed rule's position,
+  // including when that rule itself was merged while the host was offline.
+  const last = [...before.keys()].at(-1)
+  if (inserted && last) {
+    const prior = changed[last]
+    // The host may have committed the previous merge before the connection was interrupted.
+    const earlier = prior && typeof prior === 'object' && 'replaces' in prior ? prior.replaces : []
+    changed[inserted] = { replaces: [last, ...earlier] }
+  }
+  for (const id of before.keys()) changed[id] = 'all'
+  return changed
 }
 
 export function matchesPage(style: Style, page: URL) {

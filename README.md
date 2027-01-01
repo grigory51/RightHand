@@ -12,7 +12,7 @@ Ask about the page, compare selected passages or follow a link. When you switch 
 
 [<img src="docs/chrome-web-store.png" alt="Get RightHand from the Chrome Web Store" width="204">][chrome-web-store]
 
-[Install RightHand](#installation) · [Try it](#try-it) · [How it works](#how-it-works)
+[Install RightHand](#installation) · [Try it](#try-it) · [Resume a session](#resume-a-session) · [How it works](#how-it-works)
 
 ## Give a site the dark mode it’s missing
 
@@ -39,6 +39,17 @@ Your agent can also manage saved RightHand themes from any page on the same site
 > Merge my dark theme and header style from /whois into one theme for the whole site.
 
 **Your agent’s theme changes take effect immediately.** Set tool permissions in your agent. RightHand doesn’t ask again, even for merges and deletions. When you use the trash button in the panel, RightHand asks you to confirm deletion.
+
+<details>
+<summary>Keep themes across reinstalls</summary>
+
+If the brush menu shows **Update host**, run that command first. A compatible host automatically backs up saved themes to `~/.local/righthand/styles.json`. If a backup fails, your changes stay in the browser and RightHand retries when the host reconnects.
+
+After a clean reinstall, connect the host to restore saved themes automatically, even if the extension ID changed. Browsers and profiles under the same OS account share one local backup. Existing profiles don’t sync with each other.
+
+Uninstalling RightHand leaves the backup intact. Deleting a theme removes it from the next successful backup. RightHand keeps no older versions and can’t recover themes lost before the first backup.
+
+</details>
 
 <details>
 <summary>Already use Stylus or Stylebot?</summary>
@@ -69,7 +80,7 @@ curl -fsSL --proto '=https' https://raw.githubusercontent.com/grigory51/RightHan
 2. Enable **Developer mode** and click **Load unpacked**.
 3. Select `~/.local/righthand/extension`. Press **⌘⇧G** on macOS or **Ctrl+L** on Linux and paste the full path printed by the installer.
 
-**To update** both the extension and the local host, run the same command and click **Reload** on RightHand. New agent tools require both updates.
+**To update** both the extension and the local host, run the same command and click **Reload** on the existing RightHand entry. No need to uninstall it. New agent tools require both updates.
 
 If the brush menu shows **Update host**, run the command there. RightHand checks for the update when you return to the panel, or you can click **Check connection**. Your current session keeps running. New tools are available in your next session.
 
@@ -79,7 +90,7 @@ Requires macOS or Linux (glibc) on ARM64 or x64, your CLI agent on `PATH`, `curl
 
 [Download RightHand.zip](https://github.com/grigory51/RightHand/releases/latest/download/RightHand.zip). Extract it to a permanent folder and select that folder with **Load unpacked**. Open RightHand and copy the command from the panel. Run it in the terminal where you use your agent, then return to the panel. RightHand connects automatically.
 
-Moving the folder changes the extension ID. Load the new folder and run the command from its panel to reconnect. Only the most recently registered ID can use the host.
+To update, extract the new ZIP into the same folder and click **Reload**. Moving the folder changes the extension ID. Load the new folder and run the command from its panel to reconnect. Only the most recently registered ID can use the host.
 
 ## Try it
 
@@ -89,9 +100,21 @@ Open a website, click RightHand, choose an agent and click **Start**. Ask “Wha
 
 **Your agent may send page content and theme CSS to its model provider.** Closing the panel keeps the session running. Click **End session** to stop the agent.
 
+## Resume a session
+
+After an update or restart, select **Resume** in RightHand and choose the same agent. If prompted, run the host update command shown in the panel. Enter a session ID to open a specific conversation, or leave it blank and launch the agent.
+
+- **Codex** searches all folders by default. Select **Last folder** or enter a path to narrow the list. Already in Codex? Enter `/resume` and press **→** to switch **Cwd** to **All** before typing a search.
+- **Claude Code** and **Pi** open their session pickers. Press **Ctrl+A** in Claude Code or **Tab** in Pi to include other folders. Enter the original folder in RightHand if you need the same files.
+- **OpenCode** needs the original folder or a session ID from `opencode session list`. Without an ID it continues the latest session in that folder. Use `/sessions` to choose another.
+
+For Claude Code, Pi and OpenCode, RightHand suggests the folder where you last started a new session with that agent.
+
+Your CLI restores the conversation if it saved one. RightHand reconnects the agent to your active tab. You’ll need to restart any interrupted commands.
+
 ## How it works
 
-Chrome Native Messaging connects the extension to a local host. The host starts your CLI in a pseudoterminal and streams input and output to the panel. You choose the working directory or leave it blank for a fresh workspace.
+Chrome Native Messaging connects the extension to a local host. The host starts your CLI in a pseudoterminal and streams input and output to the panel. For a new session, choose the working directory or leave it blank for a fresh workspace.
 
 RightHand’s **Model Context Protocol (MCP)** server gives Codex, Claude Code and OpenCode tools such as `read_page`, `get_selection` and `click`. Pi gets the same tools through a Pi extension, with names like `righthand_read_page` and `righthand_style_inspect`. They work with your active tab, including sites where you’re signed in.
 

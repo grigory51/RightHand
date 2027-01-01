@@ -1,3 +1,5 @@
+import type { SavedStyle, StyleChanges, StyleScope } from './style.js'
+
 export const agents = {
   codex: {
     label: 'Codex',
@@ -47,7 +49,6 @@ export const actions = [
   'web_tools',
   'web_call',
 ] as const
-export type StyleScope = 'site' | 'page'
 export type StyleWrite = { contextId: string } & (
   | { action: 'style.create'; name: string; css: string; enabled?: boolean; scope?: StyleScope }
   | { action: 'style.update'; styleId: string; name?: string; css?: string; enabled?: boolean; scope?: StyleScope }
@@ -66,8 +67,17 @@ export type Request = StyleRequest | {
 export type Response = { text?: string; image?: string; error?: string }
 // Hosts before saved-style editing advertised preview support with true.
 export type StyleSupport = boolean | 'crud'
-export type Client =
+export type StyleBackup = { type: 'styleBackup'; id: string; styles: SavedStyle[]; changed: StyleChanges; restore: boolean }
+export type StyleBackupReply = { type: 'styleBackup'; id: string } & (
+  | { status: 'style'; style: SavedStyle }
+  | { status: 'done' | 'error' }
+)
+export type Launch =
   | { type: 'start'; agent: Agent; cwd: string }
+  | { type: 'resume'; agent: Agent; cwd: string; id?: string }
+export type Client =
+  | Launch
+  | StyleBackup
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'stop' }
@@ -76,11 +86,14 @@ export type Client =
 export type Server =
   | {
       type: 'startError'
-      reason: 'agentRunning' | 'agentMissing' | 'absolutePath' | 'directoryRequired'
+      reason:
+        | 'agentRunning' | 'agentMissing' | 'absolutePath' | 'directoryRequired'
+        | 'invalidSessionId' | 'openCodeTarget' | 'openCodeNoSession' | 'openCodeListFailed'
     }
-  | { type: 'agents'; agents: Agent[]; styles?: StyleSupport }
+  | { type: 'agents'; agents: Agent[]; styles?: StyleSupport; resume?: boolean; styleBackup?: boolean }
+  | StyleBackupReply
   | { type: 'usercss'; id: string; url?: string; error?: string }
-  | { type: 'started'; agent: Agent; cwd: string }
+  | { type: 'started'; agent: Agent; cwd: string; resumed?: boolean }
   | { type: 'data'; data: string }
   | { type: 'exit'; code: number }
   | { type: 'error'; error: string }

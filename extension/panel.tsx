@@ -10,6 +10,7 @@ import {
   Icon,
   Modal,
   Provider,
+  SegmentedRadioGroup,
   Select,
   Spin,
   Switch,
@@ -28,7 +29,6 @@ import {
   Globe,
   Shield,
   Target,
-  Terminal as TerminalIcon,
 } from '@gravity-ui/icons'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -36,9 +36,10 @@ import { browser as chrome, type Session, type Settings, type UI, type View } fr
 import { setBrowserLanguage, t } from './i18n.js'
 import { HostSetup } from './components/HostSetup/HostSetup.js'
 import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
+import { ResumeHostUpdate } from './components/ResumeHostUpdate/ResumeHostUpdate.js'
 import { WebMcpBadge } from './components/WebMcpBadge/WebMcpBadge.js'
 import { StylePanel } from './components/StylePanel/StylePanel.js'
-import { agents as catalog, agentNames, type Agent, type StyleSupport } from '../protocol.js'
+import { agents as catalog, agentNames, type Agent } from '../protocol.js'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
 import '@gravity-ui/uikit/styles/styles.css'
@@ -83,14 +84,15 @@ function Panel() {
   const connection = useRef<ReturnType<typeof chrome.runtime.connect> | null>(null)
   const send = (message: UI) => connection.current?.postMessage(message)
   const [view, setView] = useState<Extract<View, { type: 'view' }>>()
-  const [agents, setAgents] = useState<Agent[]>()
-  const [styleSupport, setStyleSupport] = useState<StyleSupport>()
+  const [hostInfo, setHostInfo] = useState<Extract<View, { type: 'agents' }>>()
+  const agents = hostInfo?.agents
   const [stylePane, setStylePane] = useState<{ origin?: string; hiddenDraft?: string }>()
   const [styleAction, setStyleAction] = useState<Extract<UI, { type: 'style' }> & {
     done?: boolean; error?: string
   }>()
   const [agent, setAgent] = useState<Agent>()
   const [cwd, setCwd] = useState('')
+  const [resume, setResume] = useState<{ cwd: string; id: string }>()
   const [session, setSession] = useState<Session>()
   const [dialog, setDialog] = useState<'settings' | 'stop'>()
   const [notice, setNotice] = useState<string>()
@@ -140,9 +142,8 @@ function Panel() {
           break
         case 'agents':
           setHostFailure(undefined)
-          setStyleSupport(message.styles ?? false)
-          setAgents(message.agents)
-          setInstallCheck((state) => (state === 'pending' ? 'done' : undefined))
+          setHostInfo(message)
+          setInstallCheck((state) => (state ? 'done' : undefined))
           setAgent((old) => old ?? message.agents[0] ?? agentNames[0])
           break
         case 'styleResult':
@@ -153,8 +154,7 @@ function Panel() {
           if (terminal.current) stop()
           setStarting(false)
           setInstallCheck(undefined)
-          setAgents(undefined)
-          setStyleSupport(undefined)
+          setHostInfo(undefined)
           setNotice(undefined)
           setHostFailure((prev) => ({
             reason: message.reason,
@@ -171,6 +171,7 @@ function Panel() {
           break
         case 'exit':
           stop()
+          if (message.code === 0) setResume(undefined)
           setNotice(message.code === 0 ? undefined : t('sessionExit', { code: message.code }))
           break
         case 'started': {
@@ -224,7 +225,7 @@ function Panel() {
       setHostFailure((prev) => prev && { ...prev, checking: false })
       setView(undefined)
       setSaving(undefined)
-      setAgents([])
+      setHostInfo(undefined)
       connection.current = null
       setDisconnected(true)
       setNotice(undefined)
@@ -252,6 +253,11 @@ function Panel() {
     connection.current?.postMessage({ type: 'checkHostUpdate', manual })
   }, [])
 
+  const checkInstallation = useCallback((manual: boolean) => {
+    if (manual) setInstallCheck('pending')
+    connection.current?.postMessage({ type: 'retry' })
+  }, [])
+
   useLayoutEffect(() => {
     if (session && !permission && !dialog && !view?.picking) terminal.current?.focus()
   }, [session, permission, dialog, view?.picking])
@@ -274,6 +280,12 @@ function Panel() {
     else setDialog(undefined)
   }
   const settingsOpen = !permission && dialog === 'settings'
+  function resumeDefaults(selected: Agent) {
+    // Codex can offer every workspace and return to the selected session's own folder.
+    return { id: '', cwd: selected === 'codex' ? '' : view?.sessionFolders[selected] ?? '' }
+  }
+  const missingTarget = !!resume && agent === 'opencode' && !resume.cwd.trim() && !resume.id.trim()
+  const lastFolder = agent && view?.sessionFolders[agent]
   function setting(key: Setting) {
     if (!view) return
     const confirmation = key === 'click' || key === 'web_call'
@@ -394,7 +406,8 @@ function Panel() {
         <StylePanel
           key={draft?.id ?? view.revision}
           styles={view.styles}
-          supported={styleSupport}
+          host={hostInfo}
+          onRetryBackup={() => send({ type: 'retryStyleBackup' })}
           running={!!session}
           hostUpdate={view.hostUpdate}
           onCheckHost={checkHostUpdate}
@@ -431,7 +444,7 @@ function Panel() {
       )}
       {!session && (
         <Flex className="launch" direction="column" gap="spacing-5">
-          {!agents && !notice && !hostFailure && (
+          {!agents && !notice && !hostFailure && !disconnected && (
             <Flex alignSelf="center" alignItems="center" gap="spacing-2" role="status">
               <Spin size="s" />
               {t('connecting')}
@@ -443,17 +456,31 @@ function Panel() {
             <form
               onSubmit={(event) => {
                 event.preventDefault()
-                if (!agents.includes(agent)) return
+                if (starting || missingTarget || !agents.includes(agent) || (resume && !hostInfo.resume)) return
                 setStarting(true)
                 setNotice(undefined)
-                send({ type: 'start', agent, cwd: cwd.trim() })
+                send(resume
+                  ? { type: 'resume', agent, cwd: resume.cwd.trim(), id: resume.id.trim() || undefined }
+                  : { type: 'start', agent, cwd: cwd.trim() })
               }}
             >
               <Flex className="launch-fields" direction="column">
-                <Flex alignItems="center" gap="spacing-2">
-                  <Icon data={TerminalIcon} size={24} />
-                  <Text variant="header-1">{t('newSession')}</Text>
-                </Flex>
+                <SegmentedRadioGroup
+                  name="session-mode"
+                  size="l"
+                  width="max"
+                  disabled={starting || installCheck === 'pending'}
+                  value={resume ? 'resume' : 'start'}
+                  options={[
+                    { value: 'start', content: t('newSession') },
+                    { value: 'resume', content: t('resume') },
+                  ]}
+                  onUpdate={(mode) => {
+                    setNotice(undefined)
+                    setInstallCheck(undefined)
+                    setResume(mode === 'resume' ? resumeDefaults(agent) : undefined)
+                  }}
+                />
                 <Flex direction="column" gap="spacing-2">
                   <label htmlFor="agent">
                     <Text variant="subheader-2">{t('agent')}</Text>
@@ -476,8 +503,12 @@ function Panel() {
                       </Flex>
                     )}
                     onUpdate={([value]) => {
+                      const selected = agentNames.find((name) => name === value)
+                      if (!selected || selected === agent) return
                       setInstallCheck(undefined)
-                      setAgent(agentNames.find((name) => name === value))
+                      setNotice(undefined)
+                      setAgent(selected)
+                      if (resume) setResume(resumeDefaults(selected))
                     }}
                   />
                 </Flex>
@@ -503,28 +534,50 @@ function Panel() {
                       size="xl"
                       width="max"
                       loading={installCheck === 'pending'}
-                      onClick={() => {
-                        setInstallCheck('pending')
-                        send({ type: 'retry' })
-                      }}
+                      onClick={() => checkInstallation(true)}
                     >
                       <Icon data={ArrowRotateRight} />
                       {t('checkInstall')}
                     </Button>
                   </Flex>
+                ) : resume && !hostInfo.resume ? (
+                  <ResumeHostUpdate agent={agent} check={installCheck} onCheck={checkInstallation} />
                 ) : (
                   <>
+                    {resume && (
+                      <Flex direction="column" gap="spacing-2">
+                        <label htmlFor="resume-id">
+                          <Text variant="subheader-2">{t('sessionId')}</Text>
+                        </label>
+                        <TextInput
+                          id="resume-id" size="xl" autoComplete="off" hasClear
+                          value={resume.id} disabled={starting}
+                          onUpdate={(id) => setResume({ ...resume, id })}
+                          placeholder={agent === 'opencode' ? 'ses_…' : t('resumePicker')}
+                        />
+                      </Flex>
+                    )}
                     <Flex direction="column" gap="spacing-2">
-                      <label htmlFor="cwd">
-                        <Text variant="subheader-2">{t('cwd')}</Text>
-                      </label>
+                      <Flex alignItems="center" justifyContent="space-between" gap="spacing-1" wrap>
+                        <label htmlFor="cwd">
+                          <Text variant="subheader-2">{t(resume ? 'resumeFolder' : 'cwd')}</Text>
+                        </label>
+                        {resume && lastFolder && resume.cwd !== lastFolder && (
+                          <Button type="button" size="xs" view="flat-action" title={lastFolder}
+                            disabled={starting}
+                            onClick={() => setResume({ ...resume, cwd: lastFolder })}
+                          >
+                            {t('lastFolder')}
+                          </Button>
+                        )}
+                      </Flex>
                       <TextInput
                         id="cwd"
                         size="xl"
-                        value={cwd}
-                        onUpdate={setCwd}
+                        value={resume ? resume.cwd : cwd}
+                        onUpdate={(value) => resume ? setResume({ ...resume, cwd: value }) : setCwd(value)}
                         disabled={starting}
-                        placeholder={t('tempFolder')}
+                        placeholder={t(!resume ? 'tempFolder' : agent === 'codex' ? 'allFolders' : 'optionalFolder')}
                         autoComplete="off"
                         hasClear
                         startContent={
@@ -533,17 +586,22 @@ function Panel() {
                           </span>
                         }
                       />
-                      <Text color="secondary">{t('cwdHint')}</Text>
+                      <Text color="secondary">
+                        {t(!resume ? 'cwdHint' : missingTarget ? 'openCodeTarget' : `resumeHint_${agent}`)}
+                      </Text>
                     </Flex>
                     <Button
-                      id="start"
+                      id={resume ? 'resume' : 'start'}
                       type="submit"
                       view="action"
                       size="xl"
                       width="max"
+                      disabled={missingTarget}
                       loading={starting}
                     >
-                      {t('startAgent', { agent: catalog[agent].label })}
+                      {!resume ? t('startAgent', { agent: catalog[agent].label })
+                        : resume.id.trim() ? t('resume')
+                        : t(agent === 'opencode' ? 'resumeLatest' : 'chooseSession')}
                       <Icon data={ArrowRight} />
                     </Button>
                     <Text color="secondary" variant="caption-2">
@@ -561,7 +619,7 @@ function Panel() {
                 onClick={() => {
                   if (disconnected) location.reload()
                   else {
-                    setAgents(undefined)
+                    setHostInfo(undefined)
                     setNotice(undefined)
                     send({ type: 'retry' })
                   }
@@ -637,7 +695,7 @@ function Panel() {
           ) : dialog === 'stop' && session ? (
             <>
               <Text color="secondary">
-                {catalog[session.agent].label} · {session.cwd}
+                {catalog[session.agent].label}{!session.resumed && ' · ' + session.cwd}
               </Text>
               <Flex gap="spacing-2">
                 <Button size="l" width="max" onClick={close}>
