@@ -21,6 +21,10 @@ label.style-panel__name {
 .style-panel__save {
   flex: 1;
 }
+.style-panel__delete {
+  --g-dialog-width: min(21rem, calc(100vw - var(--g-spacing-8)));
+  overflow-wrap: anywhere;
+}
 @media (min-width: 40rem) {
   .style-panel:has(.style-panel__heading) {
     display: grid;

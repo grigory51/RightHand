@@ -55,6 +55,15 @@ read value
   const manifest = join(profile, 'NativeMessagingHosts/dev.righthand.host.json')
   const registration = JSON.parse(await readFile(manifest, 'utf8'))
   assert.deepEqual(registration.allowed_origins, ['chrome-extension://' + id + '/'])
+  if (options?.styles) {
+    // Load records from an earlier release through the worker's normal cold start.
+    await panel.evaluate((styles) => chrome.storage.local.set({ styles }), options.styles)
+    const cdp = await ctx.newCDPSession(panel)
+    await cdp.send('ServiceWorker.enable')
+    await cdp.send('ServiceWorker.stopAllWorkers')
+    await cdp.detach()
+    await panel.reload({ waitUntil: 'domcontentloaded' })
+  }
   await panel.locator('#start').click()
   await panel.locator('.xterm-rows').filter({ hasText: 'RightHand-GitHub-CLI' }).waitFor()
 
@@ -67,7 +76,12 @@ read value
   }))
   t.after(() => client.close())
   const call = (name, args = {}) => client.callTool({ name, arguments: args })
-  return { ctx, panel, call }
+  const style = async (name, args) => {
+    const result = await call('style.' + name, args)
+    assert.ok(!result.isError, result.content[0].text)
+    return JSON.parse(result.content[0].text)
+  }
+  return { ctx, panel, call, style }
 }
 
 test('После установки из GitHub Chrome подключается к хосту и открывает вкладки через MCP', async (t) => {
@@ -326,7 +340,7 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
             self.receive = fn
             connections++
             if (connections === 2) fn({ type: 'agents', agents: ['claude'] })
-            if (connections === 3) fn({ type: 'agents', agents: ['claude', 'opencode'] })
+            if (connections === 3) fn({ type: 'agents', agents: ['claude', 'opencode'], styles: 'crud' })
           },
         },
         disconnect() {},
@@ -345,14 +359,14 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     await tab.bringToFront()
     panel.setDefaultTimeout(6000)
     await panel.setViewportSize({ width: 340, height: 650 })
-    const tool = (action, target, input) =>
+    const tool = (action, target, input, name) =>
       worker.evaluate(
-        ([action, target, input]) =>
+        ([action, target, input, name]) =>
           new Promise((resolve) => {
             self.resolve = resolve
-            self.receive({ type: 'tool', id: '1', request: { action, target, input } })
+            self.receive({ type: 'tool', id: '1', request: { action, target, input, name } })
           }),
-        [action, target, input],
+        [action, target, input, name],
       )
     const ru = locale === 'ru-RU'
     await panel.locator('#title').filter({ hasText: 'Build' }).waitFor()
@@ -413,6 +427,29 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
     await panel.locator('#cwd').fill('/test')
     await panel.locator('#start').click()
     await panel.locator('.xterm').waitFor()
+    if (locale === 'en-US') {
+      await t.test('Старый хост не может незаметно сохранить предпросмотр вместо запроса подтверждения', async () => {
+        await worker.evaluate(() => {
+          self.receive({ type: 'agents', agents: ['claude', 'opencode'], styles: true })
+          self.connectMainHost = chrome.runtime.connectNative
+          chrome.runtime.connectNative = () => ({
+            onMessage: { addListener(fn) { fn({ type: 'agents', agents: ['claude'], styles: true }) } },
+            onDisconnect: { addListener() {} }, disconnect() {},
+          })
+        })
+        const { contextId } = JSON.parse((await tool('style.inspect')).text)
+        const { previewId } = JSON.parse((await tool('style.preview', contextId, 'h1 {color:red}', 'Red')).text)
+        await panel.getByRole('button', { name: 'Update host' }).waitFor()
+        assert.match((await tool('style.save', previewId)).error, /Update the local host/)
+        assert.deepEqual(await panel.evaluate(async () => (await chrome.storage.local.get({ styles: [] })).styles), [])
+        await tool('style.discard', previewId)
+        await panel.locator('.style-panel').waitFor({ state: 'hidden' })
+        await worker.evaluate(() => {
+          chrome.runtime.connectNative = self.connectMainHost
+          self.receive({ type: 'agents', agents: ['claude', 'opencode'], styles: 'crud' })
+        })
+      })
+    }
     await t.test('Список WebMCP обновляется автоматически, действия выполняются только по запросу', async () => {
       const badge = panel.getByRole('button', { name: /WebMCP/ })
       assert.equal(await badge.count(), 0)
@@ -766,8 +803,510 @@ for (const locale of ['ru-RU', 'en-US', 'de-DE']) {
   })
 }
 
+test('Стили сайта — перенос правила с главной на карточки в панели и по MCP', async (t) => {
+  const origin = 'https://www.shop.test'
+  const home = {
+    id: crypto.randomUUID(), name: 'Graphite', css: 'body { color: silver !important; }',
+    url: origin + '/', scope: 'page', enabled: true,
+  }
+  const section = {
+    id: crypto.randomUUID(), name: 'Large text', css: 'h1 { font-size: 40px !important; }',
+    url: origin + '/search/', scope: 'section', enabled: false,
+  }
+  const { ctx, panel, style } = await openAgent(t, { styles: [home, section] })
+  await ctx.route('https://*.test/**', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<title>Shop</title><h1>Shop</h1><a href="/catalog/123/detail.aspx">Product</a>',
+  }))
+  const page = await ctx.newPage()
+  await page.goto(home.url)
+  await page.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Shop' }).waitFor()
+  const color = (tab, gray) => t.waitFor(async () => {
+    assert.equal(await tab.evaluate(() => getComputedStyle(document.body).color),
+      gray ? 'rgb(192, 192, 192)' : 'rgb(0, 0, 0)')
+  }, { timeout: 5000 })
+  const stored = () => panel.evaluate(async () => (await chrome.storage.local.get('styles')).styles)
+  await color(page, true)
+  await panel.locator('#styles').click()
+  await panel.getByText('This page only').waitFor()
+  await page.getByText('Product').click()
+  await page.waitForURL('**/catalog/123/detail.aspx')
+  await color(page, false)
+  await panel.getByText('Graphite', { exact: true }).waitFor()
+  await panel.getByText('Doesn’t apply to this page').nth(1).waitFor()
+  assert.deepEqual(await stored(), [home, section])
+  const apply = panel.getByRole('button', { name: 'Apply site-wide' }).last()
+  await apply.click()
+  await panel.getByText('All pages on www.shop.test').waitFor()
+  await color(page, true)
+  const site = { ...home, scope: 'site' }
+  assert.deepEqual(await stored(), [site, section])
+  await page.evaluate(() => history.pushState({}, '', '/catalog/456/detail.aspx?sku=2'))
+  await color(page, true)
+  await page.reload()
+  await color(page, true)
+  const { contextId } = await style('list')
+  const changed = await style('update', { contextId, styleId: section.id, scope: 'site' })
+  assert.equal(changed.style.matchesPage, true)
+  assert.deepEqual(await stored(), [site, { ...section, url: home.url, scope: 'site' }])
+  await apply.waitFor({ state: 'hidden' })
+  const second = await ctx.newPage()
+  await second.goto(origin + '/catalog/789/detail.aspx')
+  await color(second, true)
+  await second.goto('https://other.shop.test/catalog/789/detail.aspx')
+  await color(second, false)
+  await panel.locator('.style-panel').waitFor({ state: 'hidden' })
+})
+
+test('Проверка обновления хоста сохраняет текущий терминал и переключает следующую сессию', async (t) => {
+  const { ctx, panel } = await openExtension(t)
+  await panel.getByText('Connect your computer').waitFor()
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(() => {
+    self.ports = []
+    self.installed = true
+    chrome.runtime.connectNative = () => {
+      const state = { closed: false, messages: [] }
+      self.ports.push(state)
+      return {
+        onMessage: {
+          addListener(fn) {
+            state.send = fn
+            state.hello = () => fn({ type: 'agents', agents: ['codex'], styles: self.installed })
+            if (!self.delay) state.hello()
+          },
+        },
+        onDisconnect: { addListener(fn) { state.drop = fn } },
+        disconnect() { state.closed = true },
+        postMessage(input) {
+          state.messages.push(input)
+          if (input.type === 'start') {
+            self.primary = state
+            state.send({ type: 'started', agent: 'codex', cwd: '/test' })
+          }
+          if (input.type === 'stop') state.send({ type: 'exit', code: 17 })
+        },
+      }
+    }
+  })
+  await panel.locator('#retry').click()
+  await panel.locator('#start').click()
+  await panel.locator('.xterm').waitFor()
+  const terminal = await panel.locator('.xterm').elementHandle()
+  await ctx.route('https://shop.test/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>Shop</title>' }))
+  const page = await ctx.newPage()
+  await page.goto('https://shop.test/catalog/123')
+  await page.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Shop' }).waitFor()
+  await panel.locator('#styles').click()
+  await panel.getByText('No styles saved for shop.test yet.').waitFor()
+  assert.equal(await panel.locator('.style-panel code').count(), 0)
+  await panel.getByRole('button', { name: 'Update host' }).click()
+  const dialog = panel.getByRole('dialog')
+  assert.match(await dialog.locator('code').innerText(), /install\.sh' \| sh -s -- --update$/)
+  const check = dialog.getByRole('button', { name: 'Check connection' })
+  await check.click()
+  await dialog.getByText(/Update not detected yet/).waitFor()
+  await worker.evaluate(() => { self.delay = true })
+  await check.click()
+  await dialog.locator('[aria-busy=true]').first().waitFor()
+  await worker.evaluate(() => self.ports.at(-1).drop())
+  await dialog.getByText(/Couldn’t check for the update/).waitFor()
+  assert.ok(await terminal.evaluate((node) => node.isConnected))
+  await worker.evaluate(() => {
+    self.delay = false
+    self.installed = 'crud'
+  })
+  await panel.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await dialog.getByText('Host updated', { exact: true }).waitFor()
+  await dialog.getByText(/in your next session/).waitFor()
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  await worker.evaluate(() => self.primary.send({ type: 'data', data: 'Original process' }))
+  await panel.locator('.xterm-rows').filter({ hasText: 'Original process' }).waitFor()
+  assert.ok(await worker.evaluate(() => !self.primary.closed &&
+    self.ports.filter((port) => port !== self.primary).every((port) => port.closed && !port.messages.length)))
+  await panel.locator('#stop').click()
+  await dialog.getByRole('button', { name: 'End session' }).click()
+  await panel.getByText('Session ended with code 17').waitFor()
+  await panel.locator('#start').click()
+  await panel.locator('.xterm').waitFor()
+  assert.ok(await worker.evaluate(() => self.ports.slice(0, -1).every((port) => port.closed) &&
+    self.ports.at(-1).messages.some((input) => input.type === 'start')))
+  assert.equal(await panel.getByRole('button', { name: 'Update host' }).count(), 0)
+
+  // The user can close the popup before running the installer, leaving no panel to report success.
+  await worker.evaluate(() => {
+    self.installed = true
+    self.primary.hello()
+  })
+  await panel.getByRole('button', { name: 'Update host' }).waitFor()
+  await panel.locator('#styles').click()
+  await panel.locator('.style-panel').waitFor({ state: 'hidden' })
+  await worker.evaluate(() => {
+    self.beforeUpdate = self.primary
+    self.installed = 'crud'
+    self.primary.send({ type: 'exit', code: 0 })
+  })
+  await panel.locator('#start').click()
+  await panel.locator('.xterm').waitFor()
+  assert.ok(await worker.evaluate(() => self.beforeUpdate.closed && self.primary !== self.beforeUpdate))
+  await panel.locator('#styles').click()
+  await panel.getByText('No styles saved for shop.test yet.').waitFor()
+  assert.equal(await panel.getByRole('button', { name: 'Update host' }).count(), 0)
+})
+
+test('Стили через MCP — слияние старых стилей сайта без перехода на другую страницу', async (t) => {
+  const origin = 'https://www.reg.ru'
+  const base = {
+    id: crypto.randomUUID(), name: 'Тёмный графит', url: origin + '/', scope: 'site', enabled: true,
+    css: 'body { color: silver !important; }\nheader { color: gray !important; }',
+  }
+  const header = {
+    id: crypto.randomUUID(), name: 'Тёмная шапка', url: origin + '/whois', scope: 'page', enabled: true,
+    css: 'header { color: white !important; }',
+  }
+  const other = { ...base, id: crypto.randomUUID(), url: 'https://reg.ru/' }
+  const styles = [base, header, other]
+  const { ctx, panel, call, style } = await openAgent(t, { styles })
+  await ctx.route(origin + '/**', (route) => route.fulfill({
+    contentType: 'text/html', body: '<title>Domains</title><header>Title</header>',
+  }))
+  const whois = await ctx.newPage()
+  await whois.goto(header.url)
+  const home = await ctx.newPage()
+  await home.goto(base.url)
+  await home.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Domains' }).waitFor()
+  const expectHeader = (page, color) => t.waitFor(async () => {
+    assert.equal(await page.locator('header').evaluate((node) => getComputedStyle(node).color), color)
+  }, { timeout: 5000 })
+  const stored = () => panel.evaluate(async () => (await chrome.storage.local.get('styles')).styles)
+  const white = 'rgb(255, 255, 255)'
+  const gray = 'rgb(128, 128, 128)'
+  await expectHeader(home, gray)
+  await expectHeader(whois, white)
+  assert.equal((await call('list_tabs')).isError, true)
+  const { contextId, styles: listed } = await style('list')
+  assert.deepEqual(listed.map((s) => [s.id, s.matchesPage]), [[base.id, true], [header.id, false]])
+  assert.deepEqual((await style('inspect')).saved, listed)
+  for (const entry of [base, header]) {
+    const result = await style('get', { styleId: entry.id })
+    assert.equal(result.style.css, entry.css)
+    assert.equal(result.contextId, contextId)
+  }
+  assert.equal((await call('style.get', { styleId: other.id })).isError, true)
+  assert.equal((await call('style.delete', { contextId, styleId: other.id })).isError, true)
+  const merge = { contextId, name: 'Графит', styleIds: [header.id, base.id] }
+  assert.equal((await call('style.merge', { ...merge, styleIds: [base.id, other.id] })).isError, true)
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(() => {
+    const set = chrome.storage.local.set.bind(chrome.storage.local)
+    chrome.storage.local.set = async (data) => {
+      if (!data.styles) return set(data)
+      chrome.storage.local.set = set
+      throw Error('Merge storage full')
+    }
+  })
+  const failed = await call('style.merge', merge)
+  assert.equal(failed.isError, true)
+  assert.match(failed.content[0].text, /Merge storage full/)
+  assert.deepEqual(await stored(), styles)
+  await expectHeader(home, gray)
+  await expectHeader(whois, white)
+  const merged = await style('merge', merge)
+  assert.equal(merged.status, 'saved')
+  assert.notEqual(merged.contextId, contextId)
+  assert.equal(merged.style.url, base.url)
+  assert.equal(merged.style.scope, 'site')
+  assert.equal(home.url(), base.url)
+  assert.deepEqual((await style('list')).styles, [merged.style])
+  const styleId = merged.style.id
+  const css = base.css + '\n' + header.css
+  assert.equal((await style('get', { styleId })).style.css, css)
+  assert.deepEqual(await stored(), [{ ...base, id: styleId, name: merge.name, css }, other])
+  await expectHeader(home, white)
+  await expectHeader(whois, white)
+  assert.equal((await call('style.get', { styleId: header.id })).isError, true)
+  assert.equal((await call('style.delete', { contextId, styleId })).isError, true)
+  // The next sync must remove the actual layer, even if a background edit failed halfway.
+  await worker.evaluate(async (url) => {
+    const [background] = await chrome.tabs.query({ url })
+    const remove = chrome.scripting.removeCSS.bind(chrome.scripting)
+    chrome.scripting.removeCSS = async (options) => {
+      if (options.target.tabId !== background.id) return remove(options)
+      chrome.scripting.removeCSS = remove
+      self.missedEdit = true
+      throw Error('Background renderer unavailable')
+    }
+  }, header.url)
+  const edited = await style('update', { contextId: merged.contextId, styleId, css: 'header {color: navy}' })
+  await t.waitFor(async () => assert.equal(await worker.evaluate(() => self.missedEdit), true))
+  await expectHeader(home, 'rgb(0, 0, 128)')
+  await expectHeader(whois, white)
+  await worker.evaluate((url) => {
+    const get = chrome.tabs.get.bind(chrome.tabs)
+    chrome.tabs.get = async (id) => {
+      const tab = await get(id)
+      if (tab.url === url) {
+        chrome.tabs.get = get
+        await new Promise((resolve) => { self.resumeTabRead = resolve })
+      }
+      return tab
+    }
+  }, header.url)
+  const deleting = style('delete', { contextId: edited.contextId, styleId })
+  await t.waitFor(async () => assert.equal(await worker.evaluate(() => typeof self.resumeTabRead), 'function'))
+  // The inactive page is still blocked. Reads and writes in the active one must finish independently.
+  const deleted = await deleting
+  assert.equal(deleted.status, 'deleted')
+  assert.deepEqual(await stored(), [other])
+  assert.deepEqual((await style('list')).styles, [])
+  await expectHeader(home, 'rgb(0, 0, 0)')
+  await expectHeader(whois, white)
+  await whois.evaluate(() => { document.title = 'Whois' })
+  await whois.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Whois' }).waitFor()
+  await worker.evaluate(() => {
+    const query = chrome.tabs.query.bind(chrome.tabs)
+    chrome.tabs.query = async (options) => {
+      const tabs = await query(options)
+      if (options.active && options.lastFocusedWindow) {
+        chrome.tabs.query = query
+        self.listUrl = tabs[0].url
+      }
+      return tabs
+    }
+  })
+  const blocked = call('style.list')
+  await t.waitFor(async () => assert.equal(await worker.evaluate(() => self.listUrl), header.url))
+  await home.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Domains' }).waitFor()
+  assert.deepEqual((await style('list')).styles, [])
+  await whois.evaluate(() => history.pushState({}, '', '/offers'))
+  await worker.evaluate(() => self.resumeTabRead())
+  assert.equal((await blocked).isError, true)
+  await expectHeader(whois, 'rgb(0, 0, 0)')
+  assert.equal(await panel.getByRole('dialog').count(), 0)
+})
+
+test('Стиль страницы не переходит на соседний путь после сбоя удаления в фоновой вкладке', async (t) => {
+  const { ctx, panel, style } = await openAgent(t)
+  await ctx.route('https://shop.test/**', (route) => route.fulfill({
+    contentType: 'text/html', body: '<title>Product</title><style>body{margin:0}</style>',
+  }))
+  const background = await ctx.newPage()
+  await background.goto('https://shop.test/item')
+  const page = await ctx.newPage()
+  await page.goto('https://shop.test/item#description')
+  await page.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Product' }).waitFor()
+  const created = await style('create', {
+    contextId: (await style('list')).contextId, name: 'Product', css: 'body {margin-top:20px}', scope: 'page',
+  })
+  await background.waitForFunction(() => getComputedStyle(document.body).marginTop === '20px')
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://shop.test/item', active: false })
+    const remove = chrome.scripting.removeCSS.bind(chrome.scripting)
+    chrome.scripting.removeCSS = async (options) => {
+      if (options.target.tabId !== tab.id) return remove(options)
+      chrome.scripting.removeCSS = remove
+      self.missedRemoval = true
+      throw Error('Background renderer unavailable')
+    }
+  })
+  await style('delete', { contextId: created.contextId, styleId: created.style.id })
+  await t.waitFor(async () => assert.equal(await worker.evaluate(() => self.missedRemoval), true))
+  assert.deepEqual((await style('list')).styles, [])
+  await background.evaluate(() => history.pushState({}, '', '/cart'))
+  await background.waitForFunction(() => getComputedStyle(document.body).marginTop === '0px', undefined, { timeout: 5000 })
+})
+
+test('Одна тема для сайта и явное ограничение текущим путём через MCP', async (t) => {
+  const { ctx, panel, call, style } = await openAgent(t)
+  await ctx.route('https://shop.test/**', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<title>Shop</title><style>body{margin:0}</style><main>Catalog</main>',
+  }))
+  const page = await ctx.newPage()
+  await page.goto('https://shop.test/catalog?token=private#top')
+  await page.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Shop' }).waitFor()
+  const margin = (px) => page.waitForFunction(
+    (px) => getComputedStyle(document.body).marginTop === px + 'px', px, { timeout: 5000 },
+  )
+  const path = (url) => page.evaluate((url) => history.pushState({}, '', url), url)
+  const args = { name: 'Catalog', css: 'body {margin-top:20px}' }
+  const preview = await style('preview', { ...args, contextId: (await style('inspect')).contextId, scope: 'page' })
+  assert.equal(preview.scope, 'page')
+  assert.equal(preview.url, 'https://shop.test/catalog')
+  await margin(20)
+  const save = panel.getByRole('button', { name: 'Save', exact: true })
+  await panel.getByText('This page only', { exact: true }).waitFor()
+  assert.equal(await save.getAttribute('title'), 'Save for this page only')
+  const refined = await style('preview', { ...args, contextId: preview.contextId, css: 'body {margin-top:25px}' })
+  assert.equal(refined.scope, 'page')
+  await path('/catalog?sort=price#list')
+  await margin(25)
+  const { preview: sorted } = await style('inspect')
+  assert.equal(sorted.scope, 'page')
+  assert.equal(sorted.url, preview.url)
+  await path('/catalog/item')
+  await margin(0)
+  await save.waitFor({ state: 'hidden' })
+  assert.equal((await style('inspect')).preview, undefined)
+  assert.equal((await call('style.save', { previewId: sorted.previewId })).isError, true)
+
+  const draft = await style('preview', { ...args, contextId: (await style('inspect')).contextId })
+  assert.equal(draft.scope, 'site')
+  assert.equal(draft.url, 'https://shop.test/')
+  await save.click()
+  await panel.getByText('Saved', { exact: true }).waitFor()
+  await page.goto('https://shop.test/catalog?token=private#top')
+  await margin(20)
+  const [theme] = (await style('list')).styles
+  const { contextId, style: saved } = await style('get', { styleId: theme.id })
+  const edited = await style('update', { contextId, styleId: theme.id, css: saved.css + '\nmain {padding:8px}' })
+  assert.equal(edited.style.id, theme.id)
+  assert.equal(edited.style.scope, 'site')
+  assert.equal((await style('list')).styles.length, 1)
+
+  const local = { ...args, name: 'Only catalog', css: 'body {margin-top:30px}' }
+  await style('preview', { ...local, contextId: edited.contextId, scope: 'page' })
+  await save.click()
+  await panel.getByText('This page only', { exact: true }).waitFor()
+  const both = await style('list')
+  assert.deepEqual(both.styles.map(({ scope, url }) => [scope, url]), [
+    ['site', 'https://shop.test/'], ['page', 'https://shop.test/catalog'],
+  ])
+  await page.reload()
+  await margin(30)
+  await path('/catalog/item')
+  await margin(20)
+  await panel.getByText('Doesn’t apply to this page', { exact: true }).waitFor()
+  const other = await style('preview', { ...local, contextId: (await style('inspect')).contextId })
+  const item = await style('save', { previewId: other.previewId, scope: 'page' })
+  assert.equal(item.style.url, 'https://shop.test/catalog/item')
+  const extra = await style('create', {
+    contextId: item.contextId, name: 'Extra', css: 'main {padding:12px}', scope: 'page',
+  })
+  assert.equal(extra.style.scope, 'page')
+  assert.equal(extra.style.url, item.style.url)
+  const merged = await style('merge', {
+    contextId: extra.contextId, styleIds: [item.style.id, extra.style.id], name: 'Product', scope: 'page',
+  })
+  assert.equal(merged.style.url, item.style.url)
+  await path('/checkout')
+  await margin(20)
+  const list = await style('list')
+  const renamed = await style('update', { contextId: list.contextId, styleId: merged.style.id, name: 'Product page' })
+  assert.equal(renamed.style.url, item.style.url)
+  assert.equal(renamed.style.matchesPage, false)
+  const narrowed = await style('update', { contextId: renamed.contextId, styleId: theme.id, scope: 'page' })
+  assert.equal(narrowed.style.url, 'https://shop.test/checkout')
+  await path('/cart')
+  await margin(0)
+})
+
+test('Стили через MCP — создание, редактирование и сохранение без подтверждения в панели', async (t) => {
+  const { ctx, panel, call, style } = await openAgent(t)
+  await ctx.route('https://rh.test/**', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<title>Catalog</title><style>body { margin: 0 }</style>' +
+      (route.request().url().endsWith('/other') ? '<aside>Other page</aside>' : ''),
+  }))
+  const other = await ctx.newPage()
+  await other.goto('https://rh.test/other')
+  const page = await ctx.newPage()
+  await page.goto('https://rh.test/current')
+  await page.bringToFront()
+  await panel.locator('#title').filter({ hasText: 'Catalog' }).waitFor()
+  await panel.locator('#styles').click()
+  const margin = (page) => page.evaluate(() => getComputedStyle(document.body).marginTop)
+  const expectOther = (top, visible) => t.waitFor(async () => {
+    assert.equal(await margin(other), top)
+    assert.equal(await other.locator('aside').isVisible(), visible)
+  }, { timeout: 5000 })
+  const { contextId } = await style('list')
+  const create = { contextId, name: 'Base', css: 'body {margin-top: 40px}' }
+  const first = await style('create', create)
+  const styleId = first.style.id
+  assert.equal(first.style.enabled, true)
+  assert.equal(first.style.url, 'https://rh.test/')
+  await panel.getByText('Base', { exact: true }).waitFor()
+  assert.equal(await margin(page), '40px')
+  await expectOther('40px', true)
+  assert.equal((await call('style.create', { ...create, contextId: first.contextId })).isError, true)
+  const update = { contextId: first.contextId, styleId }
+  assert.equal((await call('style.update', update)).isError, true)
+  assert.equal((await call('style.update', { ...update, css: 'body {background:url(https://other.test/x)}' })).isError, true)
+  const edited = await style('update', { ...update, name: 'Hide links', css: 'aside {display: none}' })
+  assert.equal(edited.style.id, styleId)
+  assert.equal(edited.style.enabled, true)
+  await panel.getByText('Hide links', { exact: true }).waitFor()
+  assert.equal(await margin(page), '0px')
+  await expectOther('0px', false)
+  const disabled = await style('update', { contextId: edited.contextId, styleId, enabled: false })
+  assert.equal(disabled.style.name, 'Hide links')
+  await expectOther('0px', true)
+  const draft = await style('preview', { ...create, contextId: disabled.contextId })
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(async () => {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+    const set = chrome.storage.local.set.bind(chrome.storage.local)
+    chrome.storage.local.set = async (data) => {
+      await set(data)
+      if (!data.styles) return
+      chrome.storage.local.set = set
+      const remove = chrome.scripting.removeCSS.bind(chrome.scripting)
+      chrome.scripting.removeCSS = async (options) => {
+        if (options.target.tabId === active.id) throw Error('Cannot remove the draft after commit')
+        return remove(options)
+      }
+      self.restoreRemoval = () => { chrome.scripting.removeCSS = remove }
+    }
+  })
+  const saved = await style('save', { previewId: draft.previewId })
+  await worker.evaluate(() => self.restoreRemoval())
+  assert.equal(saved.status, 'saved')
+  assert.equal((await style('inspect')).preview, undefined)
+  await expectOther('40px', true)
+  assert.equal((await call('style.save', { previewId: draft.previewId })).isError, true)
+  const hidden = await style('update', { contextId: saved.contextId, styleId: saved.style.id, enabled: false })
+  assert.equal(await margin(page), '0px')
+  const restored = await style('update', { contextId: hidden.contextId, styleId: saved.style.id, enabled: true })
+  const args = { contextId: restored.contextId, styleIds: [saved.style.id, styleId], name: 'Combined' }
+  assert.equal((await call('style.merge', args)).isError, true)
+  assert.deepEqual((await style('list')).styles, [disabled.style, saved.style])
+  const combined = await style('merge', { ...args, enabled: true })
+  await panel.getByText('Combined', { exact: true }).waitFor()
+  await expectOther('40px', false)
+  await page.reload()
+  assert.equal((await call('style.delete', { contextId: combined.contextId, styleId: combined.style.id })).isError, true)
+  const fresh = await style('list')
+  assert.deepEqual(fresh.styles, [combined.style])
+  await style('delete', { contextId: fresh.contextId, styleId: combined.style.id })
+  await expectOther('0px', true)
+  assert.deepEqual((await style('list')).styles, [])
+  await t.test('CSS большой объединённой темы можно прочитать и отредактировать', async () => {
+    const rules = (prefix) => Array.from({ length: 250 }, (_, i) => '.' + prefix + i + ' {color:red}').join('\n')
+    const one = await style('create', { contextId: (await style('list')).contextId, name: 'A', css: rules('a') })
+    const two = await style('create', { contextId: one.contextId, name: 'B', css: rules('b') })
+    const merged = await style('merge', {
+      contextId: two.contextId, name: 'C', styleIds: [one.style.id, two.style.id],
+    })
+    const styleId = merged.style.id
+    const { contextId, style: large } = await style('get', { styleId })
+    assert.equal(large.css.split('\n').length, 500)
+    await style('update', { contextId, styleId, css: large.css + '\nbody {margin-top: 20px}' })
+    assert.equal(await margin(page), '20px')
+  })
+})
+
 test('Стили через MCP — черновик следует за страницами сайта в своей вкладке', async (t) => {
-  const { ctx, panel, call } = await openAgent(t)
+  const { ctx, panel, call, style } = await openAgent(t)
   const [worker] = ctx.serviceWorkers()
   await ctx.route('https://*.test/**', (route) => route.fulfill({
     contentType: 'text/html',
@@ -784,11 +1323,6 @@ test('Стили через MCP — черновик следует за стр�
     await page.waitForFunction((dark) => getComputedStyle(document.body).backgroundColor ===
       (dark ? 'rgb(20, 20, 20)' : 'rgb(255, 255, 255)'), after, { timeout: 5000 })
     await t.waitFor(async () => assert.equal(await radio(after ? 'After' : 'Before').isChecked(), true))
-  }
-  const style = async (name, args) => {
-    const result = await call('style.' + name, args)
-    assert.ok(!result.isError, result.content[0].text)
-    return JSON.parse(result.content[0].text)
   }
   const css = 'body {background: rgb(20, 20, 20)}'
   const { contextId } = await style('inspect')
@@ -830,8 +1364,7 @@ test('Стили через MCP — черновик следует за стр�
   assert.equal(current.preview.name, 'Dark')
   assert.ok(current.preview.visible)
   assert.equal(current.elements[0].computed['background-color'], 'rgb(20, 20, 20)')
-  await style('save', { previewId: current.preview.previewId })
-  await panel.getByText('Save for all pages on shop.test', { exact: true }).waitFor()
+  assert.equal(await button('Save').getAttribute('title'), 'Save for all pages on shop.test')
   await worker.evaluate(() => {
     const remove = chrome.scripting.removeCSS.bind(chrome.scripting)
     chrome.scripting.removeCSS = async (options) => {
@@ -937,14 +1470,9 @@ test('Стили через MCP — экспорт сохранённой тем
 })
 
 test('Стили через MCP — предпросмотр в одной вкладке, сохранение для всего сайта и отмена', async (t) => {
-  const { ctx, panel, call } = await openAgent(t)
+  const { ctx, panel, call, style: tool } = await openAgent(t)
   const errors = []
   panel.on('pageerror', (error) => errors.push(error.message))
-  const tool = async (name, args) => {
-    const result = await call('style.' + name, args)
-    assert.ok(!result.isError, result.content[0].text)
-    return JSON.parse(result.content[0].text)
-  }
   await ctx.route('https://*.test/**', (route) => route.fulfill({
     contentType: 'text/html',
     body: '<title>Style test</title><style>h1 {color:black!important}</style><h1>Title</h1><aside>Links</aside>',
@@ -1001,12 +1529,11 @@ test('Стили через MCP — предпросмотр в одной вк�
   await expectColor(current, green)
   assert.equal(await current.locator('aside').isVisible(), true)
   assert.equal((await call('style.discard', { previewId: first.previewId })).isError, true)
-  assert.equal((await tool('save', { previewId: next.previewId })).status, 'awaiting_user')
   const stored = () => panel.evaluate(async () => (await chrome.storage.local.get({ styles: [] })).styles)
   assert.deepEqual(await stored(), [])
   await button('Site styles').click()
   await radio('After').waitFor({ state: 'hidden' })
-  await tool('save', { previewId: next.previewId })
+  await button('Site styles').click()
   await radio('After').waitFor()
   await button('CSS and export').click()
   await panel.getByText('Open in Stylus', { exact: true }).waitFor()
@@ -1068,14 +1595,50 @@ test('Стили через MCP — предпросмотр в одной вк�
   await second.goto('https://other.test/docs/test')
   assert.equal(await color(second), original)
   await current.bringToFront()
-  await button('Site styles').click()
+  await panel.getByText('All pages on rh.test', { exact: true }).waitFor()
   const toggle = panel.getByText(name, { exact: true })
   await toggle.click()
   await expectColor(current, original)
   await toggle.click()
   await expectColor(current, green)
+  const deleteDialog = panel.getByRole('dialog', { name: 'Delete style?' })
+  const confirm = deleteDialog.getByRole('button', { name: 'Delete', exact: true })
+  const cancel = deleteDialog.getByRole('button', { name: 'Cancel', exact: true })
+  const row = panel.locator('.style-panel')
+  const height = await row.evaluate((node) => node.clientHeight)
   await button('Delete style').click()
-  await panel.getByText('Delete style', { exact: true }).click()
+  await deleteDialog.getByText(name, { exact: true }).waitFor()
+  await deleteDialog.getByText(saved.url, { exact: true }).waitFor()
+  assert.equal(await row.evaluate((node) => node.clientHeight), height)
+  await t.waitFor(async () => assert.ok(await cancel.evaluate((node) => node === document.activeElement)))
+  await panel.keyboard.press('Escape')
+  await deleteDialog.waitFor({ state: 'hidden' })
+  await button('Delete style').click()
+  await cancel.click()
+  await deleteDialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(await stored(), [saved])
+  await expectColor(current, green)
+  await button('Delete style').click()
+  await worker.evaluate(() => {
+    const set = chrome.storage.local.set.bind(chrome.storage.local)
+    chrome.storage.local.set = (data) => {
+      if (!data.styles) return set(data)
+      chrome.storage.local.set = set
+      return new Promise((_, reject) => {
+        self.failDelete = () => reject(Error('Test delete failed'))
+      })
+    }
+  })
+  await confirm.click()
+  await t.waitFor(async () => assert.equal(await worker.evaluate(() => typeof self.failDelete), 'function'))
+  assert.ok(await cancel.isDisabled())
+  await panel.keyboard.press('Escape')
+  await worker.evaluate(() => self.failDelete())
+  await deleteDialog.getByRole('alert').filter({ hasText: 'Test delete failed' }).waitFor()
+  await expectColor(current, green)
+  assert.deepEqual(await stored(), [saved])
+  await confirm.click()
+  await deleteDialog.waitFor({ state: 'hidden' })
   await expectColor(current, original)
   assert.deepEqual(await stored(), [])
   const stale = await preview((await tool('inspect')).contextId, css)

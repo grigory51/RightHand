@@ -86,7 +86,7 @@ CHECKSUMS
   if [ -d "$host" ]; then mv "$host" "$work/previous"; fi
   mv "$work/new" "$host"
   if [ "$id" = --update ]; then
-    echo "RightHand Host updated. Reload the extension to use the new host."
+    echo "RightHand Host updated. Return to the browser panel. New sessions will use the update."
   else
     "$host/node" "$host/register.mjs" "$id"
   fi

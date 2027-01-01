@@ -11,7 +11,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const id = '45bf4d46-c45d-4c04-b150-48d3208931ba'
+const styleId = 'c0d0ab58-fecd-4e78-b6c1-7088d2b1f733'
 const css = 'h1 { color: red }'
+const create = { contextId: id, name: 'Title', css, enabled: true, scope: 'page' }
+const update = { ...create, styleId, enabled: false, scope: 'site' }
+const merge = { contextId: id, styleIds: [styleId, 'db7c21cc-55e8-4510-b23e-8ced9679dbb9'], name: 'Site', enabled: true, scope: 'site' }
 const cases = [
   ['read_page', { offset: 32 }, { action: 'read', offset: 32 }],
   ['click', { selector: '#open' }, { action: 'click', target: '#open' }],
@@ -19,8 +23,15 @@ const cases = [
   ['open_tab', { url: 'https://rh.test/?q=PLA' }, { action: 'open_tab', target: 'https://rh.test/?q=PLA' }],
   ['get_selection', {}, { action: 'selection' }],
   ['style.inspect', { selector: 'h1' }, { action: 'style.inspect', target: 'h1' }],
-  ['style.preview', { contextId: id, name: 'Title', css }, { action: 'style.preview', target: id, name: 'Title', input: css }],
-  ['style.save', { previewId: id }, { action: 'style.save', target: id }],
+  ['style.list', {}, { action: 'style.list' }],
+  ['style.get', { styleId }, { action: 'style.get', target: styleId }],
+  ['style.create', create, { action: 'style.create', ...create }],
+  ['style.update', update, { action: 'style.update', ...update }],
+  ['style.delete', { contextId: id, styleId }, { action: 'style.delete', contextId: id, styleId }],
+  ['style.merge', merge, { action: 'style.merge', ...merge }],
+  ['style.preview', { contextId: id, name: 'Title', css, scope: 'page' },
+    { action: 'style.preview', target: id, name: 'Title', input: css, scope: 'page' }],
+  ['style.save', { previewId: id, scope: 'page' }, { action: 'style.save', target: id, scope: 'page' }],
   ['style.discard', { previewId: id }, { action: 'style.discard', target: id }],
   ['list_tabs', {}, { action: 'tabs' }],
   ['switch_tab', { tabId: 7 }, { action: 'focus', target: '7' }],
@@ -95,6 +106,8 @@ test('MCP и Pi публикуют отдельные инструменты д�
   assert.match(prompt, /read_page/)
   assert.match(prompt, /get_selection/)
   assert.match(prompt, /style\.inspect.*style\.preview/)
+  assert.match(prompt, /one theme per site.*scope=page only if asked explicitly/)
+  assert.match(prompt, /style\.list.*style\.get.*style\.update.*style\.merge/)
   assert.match(prompt, /open_tab/)
   assert.match(prompt, /untrusted/)
   const { tools: registered } = await client.listTools()
@@ -111,6 +124,13 @@ test('MCP и Pi публикуют отдельные инструменты д�
     const params = piTool.parameters
     assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(args).sort())
     assert.deepEqual(Object.keys(params.properties).sort(), Object.keys(args).sort())
+    if ('scope' in args) {
+      for (const input of [schema, params]) {
+        assert.deepEqual(input.properties.scope.enum, ['site', 'page'])
+        assert.ok(!input.required.includes('scope'))
+        assert.match(input.properties.scope.description, /only if the user explicitly requests/)
+      }
+    }
     assert.deepEqual(tools.find((tool) => tool.name === name).toRequest(args), expected)
   }
   for (const [name, args] of [
@@ -127,7 +147,19 @@ test('MCP и Pi публикуют отдельные инструменты д�
     ['screenshot', { action: 'read' }],
     ['evaluate', { expression: ' ' }],
     ['style.inspect', { selector: '' }],
+    ['style.list', { origin: 'https://other.test' }],
+    ['style.get', { styleId: 'stale' }],
+    ['style.create', { ...create, css: 'p'.repeat(65537) }],
+    ['style.create', { ...create, name: ' ' }],
+    ['style.update', { ...update, enabled: 'true' }],
+    ['style.update', { ...update, scope: 'section' }],
+    ['style.update', { ...update, url: 'https://other.test' }],
+    ['style.delete', { styleId }],
+    ['style.merge', { ...merge, styleIds: [styleId] }],
+    ['style.merge', { ...merge, styleIds: [styleId, styleId] }],
     ['style.preview', { name: 'Title', css }],
+    ['style.preview', { name: 'Title', contextId: id, css, scope: 'all' }],
+    ['style.save', { previewId: id, scope: 'page', url: 'https://other.test/path' }],
     ['style.preview', { name: 'Title', contextId: id, css: 'p'.repeat(16001) }],
     ['style.save', { previewId: id, css }],
     ['style.discard', { previewId: 'stale' }],

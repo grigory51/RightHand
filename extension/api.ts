@@ -22,6 +22,10 @@ export type SettingsChange = Partial<Omit<Settings, 'confirmations'>> & {
 export type Attachment = { label: string; selector?: string; tag?: string }
 export type WebMcpTool = { name: string; description?: string }
 export type WebMcpSummary = { count: number; tools: WebMcpTool[] }
+export type HostUpdate =
+  | { state: 'checking' | 'ready' }
+  | { state: 'outdated'; checkedAt: number }
+  | { state: 'error'; reason: string }
 export type Session = Extract<Server, { type: 'started' }> & {
   size?: Pick<Extract<Client, { type: 'resize' }>, 'cols' | 'rows'>
 }
@@ -29,6 +33,7 @@ export type UI =
   | Exclude<Client, { type: 'usercss' }>
   | { type: 'style'; id: string; revision: number; requestId: string; change: StyleChange }
   | { type: 'pick' | 'retry' }
+  | { type: 'checkHostUpdate'; manual: boolean }
   | { type: 'finishPick'; save: boolean }
   | { type: 'dismissToolError'; id: string }
   | { type: 'clear'; revision: number; index?: number }
@@ -48,6 +53,7 @@ export type View =
       revision: number
       context: Attachment[]
       webMcp?: WebMcpSummary
+      hostUpdate?: HostUpdate
       styles?: StyleView
       picking: boolean
       permission?: { id: string; text: string }

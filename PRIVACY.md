@@ -2,7 +2,7 @@
 
 [Русская версия](store/privacy.md)
 
-Published by RightHand · Last updated December 31, 2026
+Published by RightHand · Last updated January 1, 2027
 
 RightHand connects your browser to a command-line agent running on your computer. **The agent can read the active page and send its contents, your prompts and tool results to a model provider.** This includes pages where you are signed in. Switching tabs or windows changes which page the agent can access next. Closing the panel leaves the agent running.
 
@@ -11,7 +11,7 @@ RightHand connects your browser to a command-line agent running on your computer
 - **Terminal.** The local host checks your PATH for supported agents, starts the agent you choose in the selected or newly created working directory, and relays terminal input and output. The agent inherits the host environment and may use existing credentials, files and integrations.
 - **Active tab.** To display the page and direct tool calls, the extension tracks tab and window changes and reads the tab ID, title, URL and icon address. The browser may request the icon from the server specified by the site. The panel omits the Referer header for this request. If you enable access to other tabs, the agent can list the titles and IDs of regular HTTP(S) tabs in the same window and switch between them.
 - **Page content.** On request, the page reader returns the title, address without the query string or fragment, visible text, element labels and CSS selectors. The agent can retrieve text snippets and elements you select. If screenshots are enabled, it can also capture the visible part of the active tab. These results may contain private messages, account information or other sensitive material.
-- **Site styles.** On request, the agent can inspect element selectors, classes, dimensions and computed styles, read the current draft and see the names and status of matching saved styles. It can preview CSS in the active tab. A style can hide controls or other important information. Compare **Before** and **After** before saving.
+- **Site styles.** The agent can inspect element selectors, classes, dimensions and computed styles, read the current draft and preview CSS in the active tab. For the active site (same scheme, host and port), it can read saved theme IDs, names, enabled status, URLs, scope and CSS, including rules for other paths. RightHand’s theme tools cannot access themes for other sites or those stored in Stylus or Stylebot. Styles can hide controls or important information.
 - **WebMCP.** While the panel or popup is open, the extension automatically checks the active tab for site tools and shows their count. Click the badge to see tool names and descriptions without running any tools. These details stay in the extension. The agent receives the list with parameter definitions only when it calls `list_webmcp_tools`.
 - **Actions.** The extension receives URLs to open, selectors to click and requests to use tools offered by the site. A WebMCP call sends arguments to the site and returns the result to the agent. Navigation and actions can change site data using your signed-in session.
 - **DevTools.** With your approval, the extension processes console messages and network events. The network log records HTTP status codes, origins and paths. The agent can also run JavaScript on the page, read additional data available to the page and change its state. This access covers the entire approved interval without a separate prompt for each expression.
@@ -28,7 +28,9 @@ RightHand connects your browser to a command-line agent running on your computer
 
 The agent can open an HTTP(S) URL without a username or password in the active tab (`navigate`) or in a new background tab in the same window (`open_tab`). Neither action requires DevTools access or a separate RightHand prompt. The setting for access to other tabs controls only listing and switching tabs.
 
-RightHand asks before clicks and WebMCP calls by default. You can turn these prompts off independently in settings. These controls apply to RightHand tools. The agent's other tools and access to your computer have their own permissions.
+RightHand asks before clicks and WebMCP calls by default. You can turn these prompts off independently in settings. The agent's other tools and access to your computer have their own permissions.
+
+Your agent controls permissions for theme tools. It can create, save, edit, enable, disable, merge or delete RightHand themes immediately without a separate RightHand prompt. To review a change first, ask for a temporary preview and compare **Before** and **After** in the panel.
 
 ## Who receives the data
 
@@ -36,16 +38,17 @@ When you run the installation command, your computer downloads the installer and
 
 The extension communicates with the local host through Chrome Native Messaging. The agent's browser tools use a local Unix socket with a session identifier. RightHand does not operate a server for collecting your prompts or analytics.
 
-You can download CSS or UserCSS from a preview or a saved style. UserCSS includes the style name. For previews, it applies to all pages with the same scheme, host and port. For saved styles, it keeps the original scope. When you click **Open in Stylus**, the local host serves that UserCSS from memory at a random URL on `127.0.0.1` for up to two minutes. You confirm installation in Stylus. Other style managers handle imported styles under their own privacy and sync settings.
+You can download CSS or UserCSS from a preview or a saved style. UserCSS includes the theme name and its scope, including the path for a page or directory. Plain CSS contains only the rules. When you click **Open in Stylus**, the local host serves that UserCSS from memory at a random URL on `127.0.0.1` for up to two minutes. You confirm installation in Stylus. Other style managers handle imported styles under their own privacy and sync settings.
 
-Your chosen agent may send data to a model provider or other connected services. Websites receive requests when you or the agent interact with them. Which services receive data, how they use it and how long they keep it depend on your configuration and their policies. Review those policies before using RightHand with confidential information.
+Your chosen agent may send data, including theme details and CSS, to a model provider or other connected services. Websites receive requests when you or the agent interact with them. Which services receive data, how they use it and how long they keep it depend on your configuration and their policies. Review those policies before using RightHand with confidential information.
 
 ## Retention and your choices
 
 - The extension keeps terminal state and recent output in memory so you can reopen the panel. Ending the session stops the agent and clears this buffer.
 - The extension keeps each tab’s selections in memory. The panel and `get_selection` show only the active tab’s selections. You can remove individual items from the panel. Closing a tab or changing its URL clears that tab’s selections. Ending the session clears all selections.
-- RightHand keeps each style draft in memory for one tab. The draft and your **Before** or **After** selection survive reloads and URL changes as long as the scheme, host and port stay the same. Changing any of these or closing the tab clears its draft. RightHand clears all drafts when you end the session or close the last panel or popup.
-- When you click **Save**, RightHand stores the style name, CSS, scope, URL and enabled status in your browser profile. The style applies to all pages with the same scheme, host and port. The rule URL omits the page path, query string and fragment. Existing page and directory rules keep their original scope. Enabled styles apply automatically to matching HTTP(S) tabs outside incognito mode, even with the panel closed and the agent stopped. Use the brush on a matching page to disable or delete a style. Exported copies remain separate.
+- RightHand keeps each style draft in memory for one tab. The draft and your **Before** or **After** selection survive reloads and navigation within its scope. Leaving the site, leaving the path of a page-only draft or closing the tab clears its draft. RightHand clears all drafts when you end the session or close the last panel or popup.
+- RightHand stores saved theme names, CSS, scope, URLs and enabled status locally in your browser profile. New themes apply to the whole site (same scheme, host and port) by default. Page-only themes also store the exact path. Both omit the query string and fragment. Edits preserve the current scope unless explicitly changed. Merging replaces the selected themes with one theme in saved CSS order, site-wide by default.
+- Enabled themes apply automatically to matching HTTP(S) tabs outside incognito mode, even with the panel closed and the agent stopped. The brush shows all themes for the active site, including rules for other paths. You can toggle or delete a theme there. **Apply site-wide** preserves its enabled status. The trash button asks you to confirm deletion. Exported copies remain separate.
 - DevTools stays connected across pages in the same active tab while the URL scheme, host and port stay the same. Access ends 15 minutes after approval or sooner if you switch tabs, leave that origin, disconnect the debugger or end the session. The extension keeps up to 100 console entries and 100 network entries in memory and clears them on disconnection.
 - You can change saved settings in the panel or remove the extension to clear its browser storage. The host in `~/.local/righthand/host`, its Native Messaging registration files and your workspaces remain on your computer after you remove the extension.
 - New workspaces under `~/.local/righthand/workspace/<id>` remain on disk until you remove them. Check for files you need before deleting a workspace. Changes to a directory you chose also persist.

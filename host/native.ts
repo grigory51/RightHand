@@ -45,7 +45,8 @@ const bridge = createServer((socket) => {
   socket.setEncoding('utf8').on('data', (chunk) => {
     if (pending.has(id)) return
     data += chunk
-    if (data.length > 100000) return socket.destroy()
+    // Escaping a saved stylesheet in the JSON envelope can more than double its size.
+    if (data.length > 400000) return socket.destroy()
     if (!data.includes('\n')) return
     try {
       const { request, session }: { request: Request; session: string } = JSON.parse(data)
@@ -144,7 +145,7 @@ function receive(message: Client) {
 }
 let buffer = Buffer.alloc(0)
 bridge.listen(socketPath, () => {
-  send({ type: 'agents', agents: [...available.keys()], styles: true })
+  send({ type: 'agents', agents: [...available.keys()], styles: 'crud' })
   process.stdin.on('data', (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk])
     while (buffer.length >= 4) {

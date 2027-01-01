@@ -1,27 +1,57 @@
+import type { StyleScope } from '../protocol.js'
+
 export type Style = {
   id: string
   name: string
   css: string
   url: string
-  // Earlier builds also saved rules for individual pages and directories.
-  scope: 'site' | 'page' | 'section'
+  // Earlier builds also saved rules for directories.
+  scope: StyleScope | 'section'
 }
 export type SavedStyle = Style & { enabled: boolean }
-export type Draft = Style & { scope: 'site'; visible: boolean; requested?: string }
+export type Draft = Style & { scope: StyleScope; visible: boolean }
 export type StyleView = {
-  saved: SavedStyle[]
+  origin: string
+  saved: (SavedStyle & { matchesPage: boolean })[]
   draft?: Draft
 }
 export type StyleChange =
   | { action: 'compare'; visible: boolean }
-  | { action: 'save' | 'stylus' | 'discard' | 'remove' }
+  | { action: 'save' | 'stylus' | 'discard' | 'remove' | 'applySite' }
   | { action: 'toggle'; enabled: boolean }
 
-export function createDraft(page: string, name: string, css: string): Draft {
-  return {
-    id: crypto.randomUUID(), name, css, visible: true,
-    scope: 'site', url: new URL(page).origin + '/',
-  }
+export function styleScope(page: string, scope: StyleScope = 'site') {
+  const { origin, pathname } = new URL(page)
+  return { scope, url: origin + (scope === 'page' ? pathname : '/') }
+}
+
+export function createStyle(page: string, name: string, css: string, scope?: StyleScope) {
+  return { id: crypto.randomUUID(), name, css, ...styleScope(page, scope) }
+}
+
+export function createDraft(page: string, name: string, css: string, scope?: StyleScope): Draft {
+  return { ...createStyle(page, name, css, scope), visible: true }
+}
+
+export function siteStyles(styles: SavedStyle[], page: URL) {
+  return styles.filter((style) => new URL(style.url).origin === page.origin)
+}
+
+export function mergeStyles(
+  styles: SavedStyle[], page: URL, ids: string[], name: string, enabled?: boolean, scope?: StyleScope,
+) {
+  const selected = siteStyles(styles, page).filter((style) => ids.includes(style.id))
+  if (ids.length < 2 || selected.length !== ids.length) return { error: 'styleNotFound' } as const
+  if (enabled === undefined && selected.some((item) => item.enabled !== selected[0].enabled))
+    return { error: 'styleMixedState' } as const
+
+  // The saved order determines which declarations win, regardless of the order of the IDs.
+  const css = selected.map((style) => style.css).join('\n')
+  if (css.length > 65536) return { error: 'styleTooLarge' } as const
+  const merged = { ...createStyle(page.href, name, css, scope), enabled: enabled ?? selected[0].enabled }
+  const last = selected.at(-1)!
+  const next = styles.flatMap((item) => item === last ? [merged] : selected.includes(item) ? [] : [item])
+  return { style: merged, next }
 }
 
 export function matchesPage(style: Style, page: URL) {

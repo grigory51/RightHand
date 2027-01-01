@@ -29,6 +29,12 @@ export const actions = [
   'open_tab',
   'selection',
   'style.inspect',
+  'style.list',
+  'style.get',
+  'style.create',
+  'style.update',
+  'style.delete',
+  'style.merge',
   'style.preview',
   'style.save',
   'style.discard',
@@ -41,14 +47,25 @@ export const actions = [
   'web_tools',
   'web_call',
 ] as const
-export type Request = {
-  action: (typeof actions)[number]
+export type StyleScope = 'site' | 'page'
+export type StyleWrite = { contextId: string } & (
+  | { action: 'style.create'; name: string; css: string; enabled?: boolean; scope?: StyleScope }
+  | { action: 'style.update'; styleId: string; name?: string; css?: string; enabled?: boolean; scope?: StyleScope }
+  | { action: 'style.delete'; styleId: string }
+  | { action: 'style.merge'; styleIds: string[]; name: string; enabled?: boolean; scope?: StyleScope }
+)
+type StyleRequest = StyleWrite
+  | { action: 'style.preview'; target: string; name: string; input: string; scope?: StyleScope }
+  | { action: 'style.save'; target: string; scope?: StyleScope }
+export type Request = StyleRequest | {
+  action: Exclude<(typeof actions)[number], StyleRequest['action']>
   target?: string
   offset?: number
   input?: string
-  name?: string
 }
 export type Response = { text?: string; image?: string; error?: string }
+// Hosts before saved-style editing advertised preview support with true.
+export type StyleSupport = boolean | 'crud'
 export type Client =
   | { type: 'start'; agent: Agent; cwd: string }
   | { type: 'input'; data: string }
@@ -61,7 +78,7 @@ export type Server =
       type: 'startError'
       reason: 'agentRunning' | 'agentMissing' | 'absolutePath' | 'directoryRequired'
     }
-  | { type: 'agents'; agents: Agent[]; styles?: boolean }
+  | { type: 'agents'; agents: Agent[]; styles?: StyleSupport }
   | { type: 'usercss'; id: string; url?: string; error?: string }
   | { type: 'started'; agent: Agent; cwd: string }
   | { type: 'data'; data: string }

@@ -38,7 +38,7 @@ import { HostSetup } from './components/HostSetup/HostSetup.js'
 import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
 import { WebMcpBadge } from './components/WebMcpBadge/WebMcpBadge.js'
 import { StylePanel } from './components/StylePanel/StylePanel.js'
-import { agents as catalog, agentNames, type Agent } from '../protocol.js'
+import { agents as catalog, agentNames, type Agent, type StyleSupport } from '../protocol.js'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
 import '@gravity-ui/uikit/styles/styles.css'
@@ -84,8 +84,8 @@ function Panel() {
   const send = (message: UI) => connection.current?.postMessage(message)
   const [view, setView] = useState<Extract<View, { type: 'view' }>>()
   const [agents, setAgents] = useState<Agent[]>()
-  const [styleSupport, setStyleSupport] = useState<boolean>()
-  const [stylePane, setStylePane] = useState<{ revision: number; hiddenDraft?: string }>()
+  const [styleSupport, setStyleSupport] = useState<StyleSupport>()
+  const [stylePane, setStylePane] = useState<{ origin?: string; hiddenDraft?: string }>()
   const [styleAction, setStyleAction] = useState<Extract<UI, { type: 'style' }> & {
     done?: boolean; error?: string
   }>()
@@ -107,10 +107,9 @@ function Panel() {
   const terminal = useRef<Terminal | null>(null)
   const permission = view?.permission
   const draft = view?.styles?.draft
-  const draftKey = draft?.requested ?? draft?.id
   const styleOpen = !!view && (draft
-    ? stylePane?.hiddenDraft !== draftKey
-    : stylePane?.revision === view.revision && !stylePane.hiddenDraft)
+    ? stylePane?.hiddenDraft !== draft.id
+    : !!stylePane && stylePane.origin === view.styles?.origin && !stylePane.hiddenDraft)
   const styleRequest = styleAction?.revision === view?.revision && (!draft || styleAction?.id === draft.id)
     ? styleAction : undefined
 
@@ -141,11 +140,10 @@ function Panel() {
           break
         case 'agents':
           setHostFailure(undefined)
-          setStyleSupport(!!message.styles)
+          setStyleSupport(message.styles ?? false)
           setAgents(message.agents)
           setInstallCheck((state) => (state === 'pending' ? 'done' : undefined))
           setAgent((old) => old ?? message.agents[0] ?? agentNames[0])
-          setNotice(undefined)
           break
         case 'styleResult':
           setStyleAction((previous) => previous?.requestId === message.requestId
@@ -250,6 +248,10 @@ function Panel() {
     else setDisconnected(false)
   }, [])
 
+  const checkHostUpdate = useCallback((manual: boolean) => {
+    connection.current?.postMessage({ type: 'checkHostUpdate', manual })
+  }, [])
+
   useLayoutEffect(() => {
     if (session && !permission && !dialog && !view?.picking) terminal.current?.focus()
   }, [session, permission, dialog, view?.picking])
@@ -306,7 +308,7 @@ function Panel() {
         <Button
           id="styles"
           size="l"
-          view={draft || view?.styles?.saved.some((item) => item.enabled) ? 'outlined-success' : 'flat'}
+          view={draft || view?.styles?.saved.some((item) => item.enabled && item.matchesPage) ? 'outlined-success' : 'flat'}
           title={t('styles')}
           aria-label={t('styles')}
           aria-expanded={styleOpen}
@@ -315,7 +317,7 @@ function Panel() {
           onClick={() => {
             if (!view) return
             setStylePane(styleOpen && !draft ? undefined : {
-              revision: view.revision, hiddenDraft: styleOpen ? draftKey : undefined,
+              origin: view.styles?.origin, hiddenDraft: styleOpen ? draft?.id : undefined,
             })
             if (styleRequest?.done) setStyleAction(undefined)
             terminal.current?.focus()
@@ -394,24 +396,22 @@ function Panel() {
           styles={view.styles}
           supported={styleSupport}
           running={!!session}
-          checking={installCheck === 'pending'}
-          onReconnect={() => {
-            setInstallCheck('pending')
-            send({ type: 'retry' })
-          }}
+          hostUpdate={view.hostUpdate}
+          onCheckHost={checkHostUpdate}
           pending={styleRequest?.done ? undefined : styleRequest}
           error={styleRequest?.error}
+          onClearError={() => setStyleAction(undefined)}
           savedId={styleRequest?.done && !styleRequest.error && styleRequest.change.action === 'save'
             ? styleRequest.id : undefined}
           onChange={(id, change) => {
             const request = {
               type: 'style', id, change, requestId: crypto.randomUUID(), revision: view.revision,
             } as const
-            if (change.action === 'save') setStylePane({ revision: view.revision })
+            if (change.action === 'save') setStylePane({ origin: view.styles?.origin })
             if (change.action === 'discard') setStylePane(undefined)
             setStyleAction(request)
             send(request)
-            terminal.current?.focus()
+            if (change.action !== 'remove') terminal.current?.focus()
           }}
         />
       )}

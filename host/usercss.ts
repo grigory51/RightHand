@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 
 export async function serveUserCss(css: string) {
-  if (!css.startsWith('/* ==UserStyle==') || css.length > 64000)
+  if (!css.startsWith('/* ==UserStyle==') || css.length > 128000)
     throw Error('Invalid UserCSS export')
   const path = '/' + randomUUID() + '/RightHand.user.css'
   let host: string

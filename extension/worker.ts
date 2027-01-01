@@ -2,6 +2,7 @@ import {
   browser as chrome,
   type Port,
   type Attachment,
+  type HostUpdate,
   type UI,
   type View,
   type Tab,
@@ -19,7 +20,11 @@ import type { Request, Response, Client, Server } from '../protocol.js'
 
 type WebMcpPreview = { channel: WebMcpPort['name']; port?: WebMcpPort; summary?: WebMcpSummary }
 const panels = new Set<Port<UI, View>>()
+const nativeHostName = 'dev.righthand.host'
 let host: Port<Server, Client> | undefined
+let starting = false
+let cancelHostCheck: (() => void) | undefined
+let hostUpdate: HostUpdate | undefined
 let session: TerminalSession | undefined
 let agents: Extract<Server, { type: 'agents' }> | undefined
 let styleLink: { id: string; finish: (url?: string, error?: string) => void } | undefined
@@ -61,6 +66,7 @@ function view(): View {
     revision,
     context: selection(tab),
     webMcp: webMcp?.summary,
+    hostUpdate,
     styles: styles.view(tab),
     picking: picking !== undefined,
     permission,
@@ -233,9 +239,18 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
   const action = request.action
   switch (action) {
     case 'style.inspect':
+    case 'style.list':
+    case 'style.get':
+    case 'style.create':
+    case 'style.update':
+    case 'style.delete':
+    case 'style.merge':
     case 'style.preview':
     case 'style.discard':
     case 'style.save': {
+      // Older hosts describe style.save as a prompt and must not silently commit a draft.
+      if (action === 'style.save' && agents?.styles !== 'crud')
+        throw Error(t(hostUpdate?.state === 'ready' ? 'hostNextSession' : 'styleUpdateHost'))
       const original = session
       const check = async () => {
         await checkTab()
@@ -243,7 +258,7 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
         if (!panels.size) throw Error(t('styleOpenPanel'))
       }
       const selected = selection(current).flatMap((item) => item.selector ? [item.selector] : [])
-      const result = await styles.run(() => styles.execute(current, request, selected, check))
+      const result = await styles.run(current.id, () => styles.execute(current, request, selected, check))
       broadcast(view())
       return { text: JSON.stringify(result) }
     }
@@ -334,11 +349,62 @@ async function execute(request: Request | { action: 'pick' }): Promise<Response>
   if (text.startsWith('ERROR: ')) throw Error(text.slice(7))
   return { text: text.slice(0, 100000) }
 }
+function reconnect() {
+  if (session || starting || (host && !agents)) return
+  cancelHostCheck?.()
+  const previous = host
+  host = undefined
+  agents = undefined
+  previous?.disconnect()
+  connect()
+}
+
+// The installed host can change while the original native process still owns the PTY.
+function checkHostUpdate(manual: boolean) {
+  if (!host || !agents || agents.styles === 'crud' || hostUpdate?.state === 'ready') return
+  if (manual) {
+    hostUpdate = { state: 'checking' }
+    broadcast(view())
+  }
+  if (cancelHostCheck) return
+  let probe: Port<Server, Client>
+  try {
+    probe = chrome.runtime.connectNative(nativeHostName)
+  } catch (reason) {
+    hostUpdate = { state: 'error', reason: String(reason) }
+    broadcast(view())
+    return
+  }
+  const timeout = setTimeout(() => finish({ state: 'error', reason: t('hostTimeout') }), 10000)
+  function cancel() {
+    clearTimeout(timeout)
+    cancelHostCheck = undefined
+    probe.disconnect()
+  }
+  cancelHostCheck = cancel
+  function finish(result: HostUpdate) {
+    if (cancelHostCheck !== cancel) return
+    cancel()
+    if (result.state === 'outdated' && hostUpdate?.state !== 'checking' && hostUpdate?.state !== 'error') return
+    hostUpdate = result
+    broadcast(view())
+    if (result.state === 'ready') reconnect()
+  }
+  probe.onDisconnect.addListener(() => finish({
+    state: 'error', reason: chrome.runtime.lastError?.message || t('connectionLost'),
+  }))
+  probe.onMessage.addListener((message) => {
+    if (message.type === 'agents') finish(message.styles === 'crud'
+      ? { state: 'ready' } : { state: 'outdated', checkedAt: Date.now() })
+    if (message.type === 'error') finish({ state: 'error', reason: message.error })
+  })
+}
+
 function connect() {
   if (host) return
   let port: Port<Server, Client>
   try {
-    port = chrome.runtime.connectNative('dev.righthand.host')
+    port = chrome.runtime.connectNative(nativeHostName)
   } catch (reason) {
     broadcast({ type: 'hostDisconnected', reason: String(reason) })
     return
@@ -352,7 +418,10 @@ function connect() {
   function disconnected(reason?: string) {
     clearTimeout(timeout)
     if (host !== port) return
+    cancelHostCheck?.()
     host = undefined
+    starting = false
+    hostUpdate = undefined
     styleLink?.finish()
     styles.reset()
     if (agents || session) {
@@ -372,19 +441,28 @@ function connect() {
     if (host !== port) return
     switch (message.type) {
       case 'startError':
+        starting = false
         error(t(message.reason))
+        if (hostUpdate?.state === 'ready') reconnect()
         return
       case 'agents':
         clearTimeout(timeout)
+        cancelHostCheck?.()
         agents = message
+        if (hostUpdate) {
+          hostUpdate = undefined
+          broadcast(view())
+        }
         break
       case 'usercss':
         if (styleLink?.id === message.id) styleLink.finish(message.url, message.error)
         return
       case 'started':
+        starting = false
         session = new TerminalSession(message)
         break
       case 'exit':
+        starting = false
         cancelPicker()
         styles.reset()
         styleLink?.finish()
@@ -394,6 +472,9 @@ function connect() {
         broadcast(view())
         decide?.(false)
         void devtools.revoke()
+        break
+      case 'error':
+        starting = false
         break
       case 'data':
         session?.append(message.data)
@@ -423,6 +504,7 @@ function connect() {
       }
     }
     broadcast(message)
+    if ((message.type === 'exit' || message.type === 'error') && hostUpdate?.state === 'ready') reconnect()
   })
 }
 async function configure() {
@@ -448,7 +530,7 @@ async function handle(message: UI, panel: Port<UI, View>) {
       let error: string | undefined
       try {
         if (!current) throw Error(t('openTab'))
-        await styles.run(() => styles.change(current, message.id, message.change, check, exportStyle))
+        await styles.run(current.id, () => styles.change(current, message.id, message.change, check, exportStyle))
       } catch (reason) {
         error = reason instanceof Error ? reason.message : String(reason)
       }
@@ -503,13 +585,11 @@ async function handle(message: UI, panel: Port<UI, View>) {
           args: [message.save],
         })
       return
+    case 'checkHostUpdate':
+      checkHostUpdate(message.manual)
+      return
     case 'retry':
-      if (!session && (!host || agents)) {
-        host?.disconnect()
-        host = undefined
-        agents = undefined
-        connect()
-      }
+      reconnect()
       return
     case 'result':
       return
@@ -518,7 +598,18 @@ async function handle(message: UI, panel: Port<UI, View>) {
       break
     case 'start':
       await refreshTab()
-      break
+      if (starting || session) throw Error(t('agentRunning'))
+      // The update may have finished while the popup or the styles panel was closed.
+      if (agents && agents.styles !== 'crud') reconnect()
+      if (!host) throw Error(t('noHost'))
+      starting = true
+      try {
+        host.postMessage(message)
+      } catch (reason) {
+        starting = false
+        throw reason
+      }
+      return
   }
   if (!host) throw Error(t('noHost'))
   host.postMessage(message)

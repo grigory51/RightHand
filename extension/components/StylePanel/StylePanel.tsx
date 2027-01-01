@@ -1,33 +1,44 @@
 import { useState } from 'react'
 import { Check, Code, TrashBin, Xmark } from '@gravity-ui/icons'
-import { Button, Flex, Icon, SegmentedRadioGroup, Switch, Text } from '@gravity-ui/uikit'
-import { hostCommand } from '../../host-install.js'
+import { Button, Dialog, Flex, Icon, SegmentedRadioGroup, Switch, Text } from '@gravity-ui/uikit'
+import type { StyleSupport } from '../../../protocol.js'
+import type { HostUpdate } from '../../api.js'
 import { t } from '../../i18n.js'
 import type { Draft, SavedStyle, StyleChange, StyleView } from '../../style-model.js'
-import { InstallCommand } from '../InstallCommand/InstallCommand.js'
+import { HostUpdateDialog } from '../HostSetup/HostUpdateDialog.js'
 import { StyleExport } from './components/StyleExport/StyleExport.js'
 import './StylePanel.css'
 
 type Props = {
   styles?: StyleView
-  supported?: boolean
+  supported?: StyleSupport
   running: boolean
-  checking: boolean
-  onReconnect: () => void
+  hostUpdate?: HostUpdate
+  onCheckHost: (manual: boolean) => void
   pending?: { id: string; change: StyleChange }
   error?: string
+  onClearError: () => void
   savedId?: string
   onChange: (id: string, change: StyleChange) => void
 }
 
 export function StylePanel({
-  styles, supported, running, checking, onReconnect, pending, error, savedId, onChange,
+  styles, supported, running, hostUpdate, onCheckHost, pending, error, onClearError, savedId, onChange,
 }: Props) {
   const [code, setCode] = useState<string>()
   const [deleting, setDeleting] = useState<string>()
+  const removing = styles?.saved.find((entry) => entry.id === deleting)
   const draft = styles?.draft
-  const saveFor = draft && t('styleSaveFor', { host: new URL(draft.url).host })
+  const saveFor = draft && (draft.scope === 'page'
+    ? t('styleSavePage')
+    : t('styleSaveFor', { host: new URL(draft.url).host }))
   const busy = pending?.change.action
+  const updateHost = <HostUpdateDialog supported={supported} status={hostUpdate} onCheck={onCheckHost} />
+  const cancelDelete = () => {
+    if (busy === 'remove') return
+    setDeleting(undefined)
+    if (error) onClearError()
+  }
   const toggleCode = (id: string) => (
     <Button
       view="flat" size="m" title={t('styleCode')} aria-label={t('styleCode')}
@@ -52,7 +63,9 @@ export function StylePanel({
             <Text className="style-panel__name" variant="subheader-1" title={draft.name} ellipsis>
               {draft.name}
             </Text>
+            {draft.scope === 'page' && <Text variant="caption-2" color="secondary">{t('stylePage')}</Text>}
             {toggleCode(draft.id)}
+            {updateHost}
           </Flex>
           <Flex className="style-panel__actions" alignItems="center" gap="spacing-2">
             <SegmentedRadioGroup
@@ -81,21 +94,17 @@ export function StylePanel({
               <Icon data={Xmark} />
             </Button>
           </Flex>
-          {draft.requested && (
-            <Text variant="caption-2" color="secondary" role="status">
-              {saveFor}
-            </Text>
-          )}
           {renderExport(draft)}
         </>
       ) : (
         <>
-          <Flex alignItems="center" gap="spacing-2">
-            <Text variant="subheader-2">{t('styles')}</Text>
+          <Flex alignItems="center" gap="spacing-2" wrap>
+            <Text className="style-panel__name" variant="subheader-2">{t('styles')}</Text>
             {savedId && <Flex alignItems="center" gap="spacing-1" role="status">
               <Icon data={Check} size={14} />
               <Text color="positive">{t('styleSaved')}</Text>
             </Flex>}
+            {updateHost}
           </Flex>
           {styles.saved.slice().reverse().map((entry) => (
             <Flex key={entry.id} direction="column" gap="spacing-1">
@@ -108,49 +117,73 @@ export function StylePanel({
                 <label className="style-panel__name" htmlFor={'style-' + entry.id} title={entry.name}>
                   <Text ellipsis>{entry.name}</Text>
                   <Text color="secondary" variant="caption-2" ellipsis title={entry.url}>
-                    {entry.url}
+                    {entry.scope === 'site' ? t('styleSite', { host: new URL(entry.url).host }) : entry.url}
                   </Text>
                 </label>
                 {toggleCode(entry.id)}
                 <Button
                   view="flat" size="m" disabled={!!pending}
                   title={t('styleRemove')} aria-label={t('styleRemove')}
-                  onClick={() => setDeleting(deleting === entry.id ? undefined : entry.id)}
+                  onClick={() => {
+                    if (error) onClearError()
+                    setDeleting(entry.id)
+                  }}
                 >
                   <Icon data={TrashBin} />
                 </Button>
               </Flex>
-              {deleting === entry.id && (
-                <Flex gap="spacing-2" justifyContent="flex-end">
-                  <Button size="s" disabled={!!pending} onClick={() => setDeleting(undefined)}>
-                    {t('cancel')}
-                  </Button>
+              {entry.scope !== 'site' && (
+                <Flex alignItems="center" justifyContent="space-between" gap="spacing-1" wrap>
+                  <Text color="secondary" variant="caption-2">
+                    {!entry.matchesPage ? t('styleOtherPath') : entry.scope === 'page' ? t('stylePage') : t('styleSection')}
+                  </Text>
                   <Button
-                    size="s" view="outlined-danger" disabled={!!pending}
-                    loading={pending?.id === entry.id && busy === 'remove'}
-                    onClick={() => onChange(entry.id, { action: 'remove' })}
+                    size="s" view="flat-action" disabled={!!pending}
+                    loading={pending?.id === entry.id && busy === 'applySite'}
+                    onClick={() => onChange(entry.id, { action: 'applySite' })}
                   >
-                    {t('styleRemove')}
+                    {t('styleApplySite')}
                   </Button>
                 </Flex>
               )}
               {renderExport(entry)}
             </Flex>
           ))}
-          {supported === false ? (
-            <>
-              <Text color="secondary">{t('styleUpdateHost')}</Text>
-              <InstallCommand command={hostCommand} />
-              {!running && (
-                <Button loading={checking} onClick={onReconnect}>{t('checkConnection')}</Button>
-              )}
-            </>
-          ) : !styles.saved.length && (
-            <Text color="secondary">{running ? t('styleHint') : t('styleStart')}</Text>
+          <Dialog
+            open={!!removing} aria-labelledby="delete-style-title" initialFocus="cancel"
+            className="style-panel__delete" modalClassName="panel-modal" hasCloseButton={false}
+            onOpenChange={(open) => { if (!open) cancelDelete() }}
+          >
+            <Dialog.Header id="delete-style-title" caption={t('styleDeleteTitle')} />
+            <Dialog.Body>
+              <Flex direction="column" gap="spacing-1">
+                <Text>{removing?.name}</Text>
+                <Text color="secondary">{removing?.url}</Text>
+                {error && <Text color="danger-heavy" role="alert">{error}</Text>}
+              </Flex>
+            </Dialog.Body>
+            <Dialog.Footer
+              textButtonCancel={t('cancel')} textButtonApply={t('styleDelete')}
+              propsButtonCancel={{ size: 'm' }} propsButtonApply={{ size: 'm', view: 'outlined-danger' }}
+              loading={busy === 'remove'}
+              onClickButtonCancel={cancelDelete}
+              onClickButtonApply={() => {
+                if (removing && !pending) onChange(removing.id, { action: 'remove' })
+              }}
+            />
+          </Dialog>
+          {!styles.saved.length && (
+            <Flex direction="column" gap="spacing-1">
+              <Text color="secondary">{t('stylesEmpty', { host: new URL(styles.origin).host })}</Text>
+              <Text color="secondary" variant="caption-2">{running ? t('styleHint') : t('styleStart')}</Text>
+            </Flex>
           )}
         </>
       )}
-      {error && <Text color="danger-heavy" role="alert">{error}</Text>}
+      {hostUpdate?.state === 'ready' && running && (
+        <Text color="positive" role="status">{t('hostUpdated')}. {t('hostNextSession')}</Text>
+      )}
+      {error && !removing && <Text color="danger-heavy" role="alert">{error}</Text>}
     </Flex>
   )
 }

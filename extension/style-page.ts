@@ -1,8 +1,16 @@
 import type { browser } from './api.js'
 
+type StyleWorld = { chrome: typeof browser; rightHandStyles?: Set<string> }
+
 // These functions run in the document's isolated world without module bindings.
+export function readStyleDocument(origin: string) {
+  if (location.origin !== origin) return
+  const isolated = globalThis as unknown as StyleWorld
+  return { url: location.href, layers: [...(isolated.rightHandStyles ?? [])] }
+}
+
 export function trackStyle(css: string, enabled: boolean) {
-  const isolated = globalThis as unknown as { chrome: typeof browser; rightHandStyles?: Set<string> }
+  const isolated = globalThis as unknown as StyleWorld
   if (!enabled) {
     isolated.rightHandStyles?.delete(css)
     return
@@ -44,13 +52,14 @@ export function inspectStyles(href: string, selectors: string[]) {
   return { viewport: { width: innerWidth, height: innerHeight }, elements }
 }
 
-export function prepareStyle(href: string, css: string) {
+export function prepareStyle(href: string, css: string, mode: 'preview' | 'saved') {
   if (location.href !== href) return
-  if (!css || css.length > 16000 || css.includes('@')) return { error: 'invalidStyle' } as const
+  const preview = mode === 'preview'
+  if (!css || css.length > (preview ? 16000 : 65536) || css.includes('@')) return { error: 'invalidStyle' } as const
   const sheet = new CSSStyleSheet()
   sheet.replaceSync(css)
-  if (!sheet.cssRules.length || sheet.cssRules.length > 100)
-    return { error: 'invalidStyle' } as const
+  if (!sheet.cssRules.length) return { error: 'invalidStyle' } as const
+  if (preview && sheet.cssRules.length > 100) return { error: 'styleTooLarge' } as const
   const properties = /^(?:(?:background|border|column|flex|font|grid|inset|margin|outline|overflow|padding|scroll-margin|scroll-padding|text)(?:-[a-z-]+)?|(?:min-|max-)?(?:width|height|inline-size|block-size)|(?:align|justify|place)-(?:content|items|self)|aspect-ratio|bottom|box-shadow|box-sizing|clear|color|color-scheme|display|float|gap|left|letter-spacing|line-height|list-style-type|object-fit|object-position|opacity|order|position|right|row-gap|table-layout|top|transform|transform-origin|vertical-align|visibility|white-space|word-break|word-spacing|word-wrap|z-index|-webkit-line-clamp)$/
   const functions = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|calc|min|max|clamp|minmax|repeat|fit-content|(?:repeating-)?(?:linear|radial|conic)-gradient|(?:translate|scale|rotate)[xyz]?)$/i
   const rules: string[] = []
@@ -67,11 +76,12 @@ export function prepareStyle(href: string, css: string) {
         return { error: 'invalidStyle' } as const
       normalized.setProperty(property, value, 'important')
     }
-    counts.push(document.querySelectorAll(rule.selectorText).length)
+    if (preview) counts.push(document.querySelectorAll(rule.selectorText).length)
     rules.push(rule.selectorText + ' { ' + normalized.cssText + ' }')
   }
-  if (!counts.some(Boolean)) return { error: 'styleNoMatch' } as const
+  // Saved site styles may target only elements on other paths.
+  if (preview && !counts.some(Boolean)) return { error: 'styleNoMatch' } as const
   const result = rules.join('\n')
-  if (result.length > 32000) return { error: 'invalidStyle' } as const
+  if (result.length > (preview ? 32000 : 65536)) return { error: 'styleTooLarge' } as const
   return { css: result, counts }
 }
