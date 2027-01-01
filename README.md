@@ -102,11 +102,15 @@ Open a website, click RightHand, choose an agent and click **Start**. Ask “Wha
 
 ## Resume a session
 
-After an update or restart, select **Resume** in RightHand and choose the same agent. If prompted, run the host update command shown in the panel. Enter a session ID to open a specific conversation, or leave it blank and launch the agent.
+Select **Resume** and choose the agent you used. If prompted, run the host update command from the panel in your terminal.
 
-- **Codex** searches all folders by default. Select **Last folder** or enter a path to narrow the list. Already in Codex? Enter `/resume` and press **→** to switch **Cwd** to **All** before typing a search.
+RightHand lists up to 100 recent saved sessions from its default workspaces under `~/.local/righthand/workspace/`. Search by ID or by the text shown for a session, usually its title or the start of your first prompt. Select a session to fill in its ID and working directory, then launch the agent.
+
+For older conversations or other projects, enter the session ID yourself or leave the field blank to use the agent’s own controls.
+
+- **Codex** searches all folders by default. Select **Last folder** or enter a path to narrow its search. Already in Codex? Enter `/resume` and press **→** to switch **Cwd** to **All** before typing a search.
 - **Claude Code** and **Pi** open their session pickers. Press **Ctrl+A** in Claude Code or **Tab** in Pi to include other folders. Enter the original folder in RightHand if you need the same files.
-- **OpenCode** needs the original folder or a session ID from `opencode session list`. Without an ID it continues the latest session in that folder. Use `/sessions` to choose another.
+- **OpenCode** continues the latest session in the folder you specify. Use `/sessions` to choose another or `opencode session list` to find an ID.
 
 For Claude Code, Pi and OpenCode, RightHand suggests the folder where you last started a new session with that agent.
 

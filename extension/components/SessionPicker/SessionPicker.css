@@ -1,0 +1,12 @@
+.session-picker__option {
+  flex: 1;
+  min-width: 0;
+}
+.session-picker__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

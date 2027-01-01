@@ -1,10 +1,10 @@
-import { accessSync, constants, mkdirSync, mkdtempSync, statSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, isAbsolute } from 'node:path'
+import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, statSync, rmSync } from 'node:fs'
+import { dirname, join, isAbsolute } from 'node:path'
 import { createServer, type Socket } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { spawn, type IPty } from 'node-pty'
-import { latestOpenCodeSession, openCodeConfig, openCodeSessionId } from './opencode.js'
+import { latestOpenCodeSession, openCodeConfig } from './opencode.js'
+import { listSessions, validSessionId, workspaces } from './sessions.js'
 import { serveUserCss } from './usercss.js'
 import { syncStyles } from './style-backup.js'
 import { agentNames, actions, type Client, type Server, type Agent, type Launch, type Request } from '../protocol.js'
@@ -34,6 +34,8 @@ for (const name of agentNames) {
 }
 let sessionId = ''
 let terminal: IPty | undefined
+let starting = false
+const listing = new Map<string, AbortController>()
 let styleLink: Awaited<ReturnType<typeof serveUserCss>> | undefined
 const pending = new Map<string, Socket>()
 const dir = mkdtempSync('/tmp/righthand-')
@@ -60,27 +62,24 @@ const bridge = createServer((socket) => {
     }
   })
 })
-function start(launch: Launch) {
+async function start(launch: Launch) {
   const { agent, cwd: folder } = launch
-  if (terminal) return send({ type: 'startError', reason: 'agentRunning' })
   const file = available.get(agent)
   if (!file) return send({ type: 'startError', reason: 'agentMissing' })
   const resume = launch.type === 'resume'
   const id = resume ? launch.id : undefined
-  if (id !== undefined) {
-    const format = agent === 'opencode'
-      ? openCodeSessionId
-      : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-    if (typeof id !== 'string' || !format.test(id))
-      return send({ type: 'startError', reason: 'invalidSessionId' })
-  }
+  if (id !== undefined && !validSessionId(agent, id))
+    return send({ type: 'startError', reason: 'invalidSessionId' })
   if (resume && agent === 'opencode' && !folder && !id)
     return send({ type: 'startError', reason: 'openCodeTarget' })
-  const workspaces = join(homedir(), '.local/righthand/workspace')
   const cwd = folder || (resume ? workspaces : join(workspaces, randomUUID()))
   if (!isAbsolute(cwd)) return send({ type: 'startError', reason: 'absolutePath' })
   if (!folder) mkdirSync(cwd, { recursive: true, mode: 0o700 })
-  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+  // A workspace from the picker may have been replaced since the list was read.
+  const managed = dirname(cwd) === workspaces
+  const stat = managed ? lstatSync : statSync
+  if ((managed && !lstatSync(workspaces, { throwIfNoEntry: false })?.isDirectory()) ||
+      !stat(cwd, { throwIfNoEntry: false })?.isDirectory())
     return send({ type: 'startError', reason: 'directoryRequired' })
   const command = process.execPath
   const instructions = join(import.meta.dirname, 'instructions.md')
@@ -122,7 +121,7 @@ function start(launch: Launch) {
         let target = id
         if (!target) {
           try {
-            target = latestOpenCodeSession(file, cwd)
+            target = await latestOpenCodeSession(file, cwd)
           } catch (error) {
             console.error(error)
             return send({ type: 'startError', reason: 'openCodeListFailed' })
@@ -162,6 +161,27 @@ function start(launch: Launch) {
 }
 function receive(message: Client) {
   switch (message.type) {
+    case 'listSessions': {
+      const { requestId, agent } = message
+      const file = available.get(agent)
+      const reply = { type: 'sessions', requestId, agent } as const
+      if (!file || terminal || starting) return send({ ...reply, error: 'sessionListFailed' })
+      const controller = new AbortController()
+      listing.set(requestId, controller)
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+      void listSessions(agent, file, signal).then((sessions) => {
+        if (!controller.signal.aborted) send({ ...reply, sessions })
+      }).catch((error) => {
+        if (controller.signal.aborted) return
+        // CLI output and parse errors can contain private session titles and paths.
+        console.error('Session list failed', agent, error.code ?? error.name)
+        send({ ...reply, error: 'sessionListFailed' })
+      }).finally(() => listing.delete(requestId))
+      return
+    }
+    case 'cancelSessionList':
+      listing.get(message.requestId)?.abort()
+      return
     case 'styleBackup': {
       const { id } = message
       void syncStyles(message).then((styles) => {
@@ -191,8 +211,15 @@ function receive(message: Client) {
       return
     }
     case 'start':
-    case 'resume':
-      return start(message)
+    case 'resume': {
+      if (terminal || starting) return send({ type: 'startError', reason: 'agentRunning' })
+      starting = true
+      void start(message).catch((error) => {
+        console.error(error)
+        send({ type: 'error', error: String(error) })
+      }).finally(() => { starting = false })
+      return
+    }
     case 'input':
       return terminal?.write(message.data)
     case 'resize':
@@ -208,7 +235,7 @@ function receive(message: Client) {
 }
 let buffer = Buffer.alloc(0)
 bridge.listen(socketPath, () => {
-  send({ type: 'agents', agents: [...available.keys()], styles: 'crud', resume: true, styleBackup: true })
+  send({ type: 'agents', agents: [...available.keys()], styles: 'crud', resume: true, sessionList: true, styleBackup: true })
   process.stdin.on('data', (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk])
     while (buffer.length >= 4) {
@@ -230,6 +257,7 @@ bridge.listen(socketPath, () => {
 process.stdin.on('end', () => process.exit())
 process.on('SIGTERM', () => process.exit())
 process.on('exit', () => {
+  for (const controller of listing.values()) controller.abort()
   terminal?.kill()
   rmSync(dir, { recursive: true, force: true })
 })

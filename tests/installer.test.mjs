@@ -108,7 +108,7 @@ test('Установщик проверяет архив и привязывае
   })
   assert.equal(frame.readUInt32LE(0), frame.length - 4)
   assert.deepEqual(JSON.parse(frame.subarray(4)), {
-    type: 'agents', agents: ['codex'], styles: 'crud', resume: true, styleBackup: true,
+    type: 'agents', agents: ['codex'], styles: 'crud', resume: true, sessionList: true, styleBackup: true,
   })
   const client = new Client({ name: 'installation-test', version: '1' })
   await client.connect(new StdioClientTransport({

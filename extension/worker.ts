@@ -22,6 +22,7 @@ import type { Request, Response, Client, Server, StyleBackup } from '../protocol
 
 type WebMcpPreview = { channel: WebMcpPort['name']; port?: WebMcpPort; summary?: WebMcpSummary }
 const panels = new Set<Port<UI, View>>()
+const sessionLists = new Map<Port<UI, View>, string>()
 const nativeHostName = 'dev.righthand.host'
 let host: Port<Server, Client> | undefined
 let starting = false
@@ -390,10 +391,18 @@ function disconnectBackup() {
   styles.disconnectBackup()
 }
 
+function cancelSessionList(panel: Port<UI, View>) {
+  const requestId = sessionLists.get(panel)
+  if (!requestId) return
+  sessionLists.delete(panel)
+  host?.postMessage({ type: 'cancelSessionList', requestId })
+}
+
 function reconnect() {
   if (session || starting || (host && !agents)) return
   cancelHostCheck?.()
   const previous = host
+  sessionLists.clear()
   disconnectBackup()
   host = undefined
   agents = undefined
@@ -402,8 +411,8 @@ function reconnect() {
 }
 
 // The installed host can change while the original native process still owns the PTY.
-function checkHostUpdate(manual: boolean) {
-  if (!host || !agents || agents.styleBackup || hostUpdate?.state === 'ready') return
+function checkHostUpdate(manual: boolean, feature: 'sessionList' | 'styleBackup' = 'styleBackup') {
+  if (!host || !agents || agents[feature] || hostUpdate?.state === 'ready') return
   if (manual) {
     hostUpdate = { state: 'checking' }
     broadcast(view())
@@ -436,7 +445,7 @@ function checkHostUpdate(manual: boolean) {
     state: 'error', reason: chrome.runtime.lastError?.message || t('connectionLost'),
   }))
   probe.onMessage.addListener((message) => {
-    if (message.type === 'agents') finish(message.styleBackup
+    if (message.type === 'agents') finish(message[feature]
       ? { state: 'ready' } : { state: 'outdated', checkedAt: Date.now() })
     if (message.type === 'error') finish({ state: 'error', reason: message.error })
   })
@@ -462,6 +471,7 @@ function connect(background = false) {
     if (host !== port) return
     cancelHostCheck?.()
     host = undefined
+    sessionLists.clear()
     starting = false
     hostUpdate = undefined
     styleLink?.finish()
@@ -511,6 +521,15 @@ function connect(background = false) {
         if (styleTransfer?.id === message.id) {
           if (message.status === 'style') styleTransfer.received.push(message.style)
           else styleTransfer.finish(message.status === 'done')
+        }
+        return
+      case 'sessions':
+        // Session titles belong only to the panel that requested them.
+        for (const [panel, requestId] of sessionLists) {
+          if (requestId !== message.requestId) continue
+          sessionLists.delete(panel)
+          panel.postMessage(message)
+          break
         }
         return
       case 'usercss':
@@ -590,6 +609,20 @@ const ready = Promise.all([
 let saving = ready
 async function handle(message: UI, panel: Port<UI, View>) {
   switch (message.type) {
+    case 'listSessions': {
+      cancelSessionList(panel)
+      const { requestId, agent } = message
+      if (!host || !agents?.sessionList || !agents.agents.includes(agent) || session || starting) {
+        panel.postMessage({ type: 'sessions', requestId, agent, error: 'sessionListFailed' })
+        return
+      }
+      sessionLists.set(panel, requestId)
+      host.postMessage(message)
+      return
+    }
+    case 'cancelSessionList':
+      if (sessionLists.get(panel) === message.requestId) cancelSessionList(panel)
+      return
     case 'style': {
       const current = tab
       const check = async () => {
@@ -656,7 +689,7 @@ async function handle(message: UI, panel: Port<UI, View>) {
         })
       return
     case 'checkHostUpdate':
-      checkHostUpdate(message.manual)
+      checkHostUpdate(message.manual, message.feature)
       return
     case 'retryStyleBackup':
       if (agents?.styleBackup) await syncStyles()
@@ -710,6 +743,7 @@ chrome.runtime.onConnect.addListener((panel) => {
   panels.add(panel)
   panel.onDisconnect.addListener(() => {
     panels.delete(panel)
+    cancelSessionList(panel)
     if (!panels.size) {
       clearWebMcp()
       styles.reset()

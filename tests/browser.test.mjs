@@ -229,6 +229,14 @@ test('После переустановки и перезапуска расши
   const { home, panel, ctx } = await openExtension(t, async (home) => {
     for (const agent of ['codex', 'claude']) {
       await writeFile(join(home, agent), `#!/bin/sh
+if [ "$1" = app-server ]; then
+  IFS= read -r init
+  printf '%s\\n' '{"id":0,"result":{}}'
+  IFS= read -r ready
+  IFS= read -r query
+  printf '%s\\n' '{"id":1,"result":{"data":[]}}'
+  exit 0
+fi
 printf '%s\\n' "$RIGHTHAND_SOCKET" "$RIGHTHAND_SESSION" "$PWD" "$@" > "$HOME/command"
 echo Ready-to-resume
 read value
@@ -258,6 +266,14 @@ read value
   const [, original, folder] = await launch('#start')
   assert.ok(folder.startsWith(join(home, '.local/righthand/workspace/')))
   await writeFile(join(folder, 'domains.txt'), 'example.org')
+  const priorId = crypto.randomUUID()
+  const priorFolder = join(home, '.local/righthand/workspace', crypto.randomUUID())
+  const project = join(home, '.claude/projects', priorFolder.replace(/[^a-zA-Z0-9]/g, '-'))
+  await mkdir(priorFolder)
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, priorId + '.jsonl'), JSON.stringify({
+    type: 'user', sessionId: priorId, cwd: priorFolder, message: { role: 'user', content: 'Pick a domain for the workshop' },
+  }))
   await t.waitFor(async () => {
     const saved = await panel.evaluate(() => chrome.storage.local.get('sessionFolders'))
     assert.deepEqual(saved.sessionFolders, { claude: folder })
@@ -281,10 +297,22 @@ read value
   assert.deepEqual(args.slice(-2), ['--resume', id])
   await stop()
   await resume.click()
+  const picker = panel.locator('#resume-id')
+  await picker.click()
+  await panel.getByRole('option').filter({ hasText: 'Pick a domain for the workshop' }).click()
+  assert.equal(await picker.inputValue(), 'Pick a domain for the workshop')
+  assert.equal(await panel.locator('#cwd').inputValue(), priorFolder)
+  const [, resumed, selectedCwd, ...chosen] = await launch('#resume')
+  assert.notEqual(resumed, original)
+  assert.notEqual(resumed, priorId)
+  assert.equal(selectedCwd, priorFolder)
+  assert.deepEqual(chosen.slice(-2), ['--resume', priorId])
+  await stop()
+  await resume.click()
   await select('Codex')
   assert.equal(await panel.locator('#cwd').inputValue(), '')
   assert.equal(await panel.locator('#resume-id').inputValue(), '')
-  await panel.getByRole('button', { name: 'Choose session' }).waitFor()
+  await panel.getByRole('button', { name: 'Choose in terminal' }).waitFor()
   await panel.locator('#resume-id').fill('--last')
   await panel.locator('#resume').click()
   await panel.getByText(/Enter a valid session ID/).waitFor()
@@ -293,7 +321,7 @@ read value
   assert.deepEqual(flags.slice(-2), ['resume', '--all'])
   const stored = await panel.evaluate(() => chrome.storage.local.get(null))
   assert.deepEqual(stored.sessionFolders, { claude: folder })
-  for (const secret of [original, next, session, id, 'Ready-to-resume'])
+  for (const secret of [original, next, session, id, priorId, priorFolder, 'Pick a domain', 'Ready-to-resume'])
     assert.ok(!JSON.stringify(stored).includes(secret))
 
   const client = new Client({ name: 'resume', version: '1' })
@@ -320,6 +348,101 @@ read value
   assert.equal(await panel.locator('#cwd').inputValue(), home)
   await panel.getByRole('radio', { name: 'New session' }).click()
   assert.equal(await panel.locator('#cwd').inputValue(), home)
+})
+
+test('Список Resume — поиск, смена агента, запоздалый ответ, повтор и ввод ID', async (t) => {
+  const { ctx, panel } = await openExtension(t)
+  await panel.getByText('Connect your computer').waitFor()
+  const [worker] = ctx.serviceWorkers()
+  await worker.evaluate(() => {
+    self.commands = []
+    chrome.runtime.connectNative = () => ({
+      onMessage: { addListener(fn) {
+        self.emit = fn
+        fn({ type: 'agents', agents: ['codex', 'claude', 'opencode'], styles: 'crud',
+          resume: true, sessionList: true, styleBackup: true })
+      } },
+      disconnect() {},
+      onDisconnect: { addListener() {} },
+      postMessage(message) {
+        if (message.type === 'styleBackup') self.emit({ type: 'styleBackup', id: message.id, status: 'done' })
+        else self.commands.push(message)
+      },
+    })
+  })
+  await panel.locator('#retry').click()
+  await panel.locator('#start').waitFor()
+  const commands = () => worker.evaluate(() => self.commands)
+  assert.deepEqual(await commands(), [])
+  const picker = panel.locator('#resume-id')
+  const select = async (label) => {
+    await panel.locator('#agent').click()
+    await panel.getByRole('option', { name: label, exact: true }).click()
+  }
+  const query = () => t.waitFor(async () => {
+    const command = (await commands()).at(-1)
+    assert.equal(command?.type, 'listSessions')
+    return command
+  })
+  const answer = (request, sessions) => worker.evaluate(({ request, sessions }) => {
+    self.emit({ ...request, type: 'sessions', ...(sessions ? { sessions } : { error: 'sessionListFailed' }) })
+  }, { request, sessions })
+  await panel.getByRole('radio', { name: 'Resume', exact: true }).click()
+  const initial = await query()
+  assert.equal(initial.agent, 'codex')
+  await panel.locator('#resume-id[aria-busy=true]').waitFor()
+  await select('Claude Code')
+  const current = await query()
+  assert.equal(current.agent, 'claude')
+  assert.ok((await commands()).some(({ type, requestId }) => type === 'cancelSessionList' && requestId === initial.requestId))
+  const old = { id: crypto.randomUUID(), title: 'Private old session', cwd: '/old', updated: 1700000000000 }
+  await answer(initial, [old])
+  await answer(current, [])
+  await picker.click()
+  await panel.getByText(/No saved RightHand sessions/).waitFor()
+  assert.equal(await panel.getByText(old.title).count(), 0)
+  await picker.press('Escape')
+  await select('Codex')
+  await answer(await query(), null)
+  await panel.getByText(/Couldn’t load recent sessions/).waitFor()
+  await picker.fill(old.id)
+  assert.equal(await picker.inputValue(), old.id)
+  await picker.fill('')
+  await panel.getByRole('button', { name: 'Retry' }).click()
+  const latest = await query()
+  const recent = { id: crypto.randomUUID(), title: 'Choose a domain', cwd: '/example', updated: 1750000000000 }
+  await picker.fill(recent.id)
+  assert.equal(await panel.locator('#resume').isDisabled(), true)
+  await answer(latest, [recent, old])
+  await t.waitFor(async () => assert.equal(await panel.locator('#cwd').inputValue(), recent.cwd))
+  assert.equal(await picker.inputValue(), recent.title)
+  assert.equal(await panel.locator('#resume').isEnabled(), true)
+  await picker.fill('')
+  await select('Claude Code')
+  const delayed = await query()
+  await picker.fill(old.id)
+  await panel.locator('#cwd').fill('/manual')
+  await answer(delayed, [old])
+  await t.waitFor(async () => assert.equal(await picker.inputValue(), old.title))
+  assert.equal(await panel.locator('#cwd').inputValue(), '/manual')
+  await select('Codex')
+  await answer(await query(), [recent, old])
+  await picker.fill('dOmAIn')
+  await panel.getByRole('option').filter({ hasText: recent.title }).waitFor()
+  assert.equal(await panel.locator('#resume-id-list').getByRole('option').count(), 1)
+  await picker.press('ArrowDown')
+  await picker.press('Enter')
+  assert.equal(await picker.inputValue(), recent.title)
+  assert.equal(await panel.locator('#cwd').inputValue(), recent.cwd)
+  assert.equal((await commands()).at(-1).type, 'listSessions')
+  await picker.fill('')
+  assert.equal(await panel.locator('#cwd').inputValue(), '')
+  await picker.fill(old.id.slice(0, 9))
+  await panel.getByRole('option').filter({ hasText: old.title }).click()
+  await panel.locator('#resume').click()
+  await t.waitFor(async () => assert.deepEqual((await commands()).at(-1), {
+    type: 'resume', agent: 'codex', cwd: old.cwd, id: old.id,
+  }))
 })
 
 test('Старый хост не начинает новый диалог вместо Resume', async (t) => {

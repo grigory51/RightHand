@@ -2,7 +2,7 @@
 
 [Русская версия](store/privacy.md)
 
-Published by RightHand · Last updated January 1, 2027
+Published by RightHand · Last updated January 2, 2027
 
 RightHand connects your browser to a command-line agent running on your computer. **The agent can read the active page and send its contents, your prompts and tool results to a model provider.** This includes pages where you are signed in. Switching tabs or windows changes which page the agent can access next. Closing the panel leaves the agent running.
 
@@ -46,7 +46,8 @@ Your chosen agent may send data, including theme details and CSS, to a model pro
 
 - The extension keeps terminal state and recent output in memory so you can reopen the panel. Ending the session stops the agent and clears this buffer.
 - When you start a new session, the extension saves its working directory in `chrome.storage.local` for **Resume**. It keeps one path per agent. Your local CLI receives any session ID you enter and manages conversation history. RightHand keeps no separate transcript. DevTools access requires fresh approval in a resumed session.
-- When you resume OpenCode without an ID, the local host uses `opencode session list` to find the latest session in the chosen folder. The host does not save the list or send it to the extension.
+- When you select **Resume** for an installed agent, the local host looks up recent sessions in RightHand workspaces. It calls `thread/list` through `codex app-server`, runs `opencode session list` or reads limited portions of local Claude Code or Pi JSONL files. If you resume OpenCode without a session ID, the host also runs `opencode session list` in the chosen folder to find its latest session.
+- The picker receives up to 100 entries from `~/.local/righthand/workspace/`. Browser profiles under the same OS account share these workspaces. Each entry contains only a session ID, working directory, last update time and up to 180 characters of the session title or first prompt. RightHand keeps the list in memory, sends no full transcripts to the picker and makes no model requests to summarize sessions.
 - The extension keeps each tab’s selections in memory. The panel and `get_selection` show only the active tab’s selections. You can remove individual items from the panel. Closing a tab or changing its URL clears that tab’s selections. Ending the session clears all selections.
 - RightHand keeps each style draft in memory for one tab. The draft and your **Before** or **After** selection survive reloads and navigation within its scope. Leaving the site, leaving the path of a page-only draft or closing the tab clears its draft. RightHand clears all drafts when you end the session or close the last panel or popup.
 - RightHand stores saved theme names, CSS, scope, URLs and enabled status locally in your browser profile. New themes apply to the whole site (same scheme, host and port) by default. Page-only themes also store the exact path. Both omit the query string and fragment. Edits preserve the current scope unless explicitly changed. Merging replaces the selected themes with one theme in saved CSS order, site-wide by default.

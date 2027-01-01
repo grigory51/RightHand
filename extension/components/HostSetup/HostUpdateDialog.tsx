@@ -8,20 +8,22 @@ import { useHostCheck } from './useHostCheck.js'
 import './HostUpdateDialog.css'
 
 type Props = {
+  feature?: 'sessionList' | 'styleBackup'
   supported?: boolean
   status?: HostUpdate
   onCheck: (manual: boolean) => void
 }
 
-export function HostUpdateDialog({ supported, status, onCheck }: Props) {
+export function HostUpdateDialog({ feature = 'styleBackup', supported, status, onCheck }: Props) {
   const [open, setOpen] = useState(false)
   const updated = supported || status?.state === 'ready'
   const checking = status?.state === 'checking'
   const required = supported !== undefined && !updated
-  const watch = useHostCheck(required && !checking, onCheck)
+  const active = required && (open || feature === 'styleBackup')
+  const watch = useHostCheck(active && !checking, onCheck)
   useEffect(() => {
-    if (required) onCheck(false)
-  }, [required, onCheck])
+    if (active) onCheck(false)
+  }, [active, onCheck])
   if (supported === undefined || (updated && !open)) return null
 
   return (
@@ -36,10 +38,11 @@ export function HostUpdateDialog({ supported, status, onCheck }: Props) {
         <Dialog.Header id="host-update-title" caption={updated ? t('hostUpdated') : t('updateHost')} />
         <Dialog.Body>
           {updated ? (
-            <Text role="status">{supported ? t('hostCurrent') : t('hostNextSession')}</Text>
+            <Text role="status">{feature === 'sessionList' ? t('sessionListReady')
+              : supported ? t('hostCurrent') : t('hostNextSession')}</Text>
           ) : (
             <Flex direction="column" gap="spacing-3">
-              <Text>{t('hostUpdateCommand')}</Text>
+              <Text>{t(feature === 'sessionList' ? 'sessionListUpdate' : 'hostUpdateCommand')}</Text>
               <InstallCommand command={hostUpdateCommand} onCopied={watch} />
               <div role="status" aria-busy={checking}>
                 {status?.state === 'error' ? (

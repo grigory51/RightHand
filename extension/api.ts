@@ -35,7 +35,7 @@ export type UI =
   | Exclude<Client, { type: 'usercss' | 'styleBackup' }>
   | { type: 'style'; id: string; revision: number; requestId: string; change: StyleChange }
   | { type: 'pick' | 'retry' | 'retryStyleBackup' }
-  | { type: 'checkHostUpdate'; manual: boolean }
+  | { type: 'checkHostUpdate'; manual: boolean; feature?: 'sessionList' | 'styleBackup' }
   | { type: 'finishPick'; save: boolean }
   | { type: 'dismissToolError'; id: string }
   | { type: 'clear'; revision: number; index?: number }
@@ -62,7 +62,10 @@ export type View =
       permission?: { id: string; text: string }
       toolError?: { id: string; action: 'read' | 'screenshot'; text: string }
     }
-type Event<T extends unknown[]> = { addListener(fn: (...args: T) => void): void }
+type Event<T extends unknown[]> = {
+  addListener(fn: (...args: T) => void): void
+  removeListener(fn: (...args: T) => void): void
+}
 export type Port<In, Out> = {
   name: string
   sender?: { url?: string; tab?: Tab; frameId?: number }

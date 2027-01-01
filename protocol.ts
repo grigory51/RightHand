@@ -75,8 +75,15 @@ export type StyleBackupReply = { type: 'styleBackup'; id: string } & (
 export type Launch =
   | { type: 'start'; agent: Agent; cwd: string }
   | { type: 'resume'; agent: Agent; cwd: string; id?: string }
+export type SessionSummary = { id: string; title: string; cwd: string; updated: number }
+export type SessionList = { type: 'sessions'; requestId: string; agent: Agent } & (
+  | { sessions: SessionSummary[] }
+  | { error: 'sessionListFailed' }
+)
 export type Client =
   | Launch
+  | { type: 'listSessions'; requestId: string; agent: Agent }
+  | { type: 'cancelSessionList'; requestId: string }
   | StyleBackup
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }
@@ -90,7 +97,8 @@ export type Server =
         | 'agentRunning' | 'agentMissing' | 'absolutePath' | 'directoryRequired'
         | 'invalidSessionId' | 'openCodeTarget' | 'openCodeNoSession' | 'openCodeListFailed'
     }
-  | { type: 'agents'; agents: Agent[]; styles?: StyleSupport; resume?: boolean; styleBackup?: boolean }
+  | { type: 'agents'; agents: Agent[]; styles?: StyleSupport; resume?: boolean; sessionList?: boolean; styleBackup?: boolean }
+  | SessionList
   | StyleBackupReply
   | { type: 'usercss'; id: string; url?: string; error?: string }
   | { type: 'started'; agent: Agent; cwd: string; resumed?: boolean }

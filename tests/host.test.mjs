@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, writeFile, rm, stat, utimes } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile, rm, stat, symlink, utimes } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { tools } from '../host/tools.ts'
@@ -202,6 +202,16 @@ test('Native Messaging → PTY → MCP для новых и возобновлё
     await writeFile(
       join(root, agent),
       `#!/bin/sh
+if [ "$1" = app-server ]; then
+  IFS= read -r init
+  printf '%s\\n' '{"id":0,"result":{"userAgent":"fake"}}'
+  IFS= read -r ready
+  IFS= read -r query
+  printf '%s\\n' "$init" "$ready" "$query" > "$HOME/list-request"
+  IFS= read -r sessions < "$HOME/codex-threads"
+  printf '%s\\n' "$sessions"
+  exit 0
+fi
 if [ "$*" = "session list --format json" ]; then
   IFS= read -r sessions < "$HOME/sessions"
   if [ "$sessions" = "fail" ]; then
@@ -222,7 +232,7 @@ echo "reply $value"
     )
   }
   const host = spawn(process.execPath, ['dist/host/native.js'], {
-    env: { ...process.env, HOME: root, PATH: root, OPENCODE_CONFIG_CONTENT: '{}' },
+    env: { HOME: root, PATH: root, OPENCODE_CONFIG_CONTENT: '{}' },
   })
   let errors = ''
   host.stderr.setEncoding('utf8').on('data', (data) => { errors += data })
@@ -256,6 +266,7 @@ echo "reply $value"
   const hello = await next('agents')
   assert.deepEqual(hello.agents, agents)
   assert.equal(hello.resume, true)
+  assert.equal(hello.sessionList, true)
   assert.equal(hello.styleBackup, true)
   await t.test('Копия тем больше одного кадра, независимые изменения и защита повреждённого файла', async () => {
     const file = join(root, '.local/righthand/styles.json')
@@ -467,4 +478,84 @@ echo "reply $value"
     assert.match(reply, /reply OK/)
   }
   assert.equal((await readdir(workspaces)).length, newFolders.size)
+  await t.test('Список ограничен рабочими папками RightHand и не содержит сообщений или ключей MCP', async () => {
+    const [cwd, older] = newFolders
+    const second = crypto.randomUUID()
+    const outside = join(root, 'unrelated-project')
+    const link = join(workspaces, crypto.randomUUID())
+    await mkdir(outside)
+    await symlink(outside, link)
+    const list = async (agent, fail = false) => {
+      const requestId = crypto.randomUUID()
+      send({ type: 'listSessions', agent, requestId })
+      const reply = await next('sessions')
+      assert.equal(reply.requestId, requestId)
+      assert.equal(reply.agent, agent)
+      assert.doesNotMatch(JSON.stringify(reply), /private|unrelated-project/)
+      for (const token of bridgeIds) assert.ok(!JSON.stringify(reply).includes(token))
+      if (fail) assert.equal(reply.error, 'sessionListFailed')
+      else assert.ok(Array.isArray(reply.sessions))
+      return reply.sessions
+    }
+
+    const threads = join(root, 'codex-threads')
+    await writeFile(threads, JSON.stringify({ id: 1, result: { data: [
+      { id, cwd: older, preview: 'The first\n  request', updatedAt: 123 },
+      { id: second, cwd, name: 'Compare domains', preview: 'private prompt', updatedAt: 456 },
+      { id: crypto.randomUUID(), cwd: outside, preview: 'private', updatedAt: 490 },
+      { id: crypto.randomUUID(), cwd: link, preview: 'private', updatedAt: 500 },
+      { id: crypto.randomUUID(), cwd, preview: 'private', updatedAt: 1e17 },
+      { id: '--last', cwd, preview: 'private', updatedAt: 510 },
+    ] } }))
+    assert.deepEqual(await list('codex'), [
+      { id: second, title: 'Compare domains', cwd, updated: 456000 },
+      { id, title: 'The first request', cwd: older, updated: 123000 },
+    ])
+    const requests = (await readFile(join(root, 'list-request'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+    assert.deepEqual(requests.map(({ method }) => method), ['initialize', 'initialized', 'thread/list'])
+    assert.deepEqual(new Set(requests[2].params.cwd), newFolders)
+    send({ type: 'resume', agent: 'codex', cwd: link, id })
+    assert.equal((await next('startError')).reason, 'directoryRequired')
+    await writeFile(threads, 'private unexpected output')
+    await list('codex', true)
+
+    const claude = join(root, '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    const pi = join(root, '.pi/agent/sessions', '--' + older.slice(1).replaceAll('/', '-') + '--')
+    const log = async (folder, filename, data) => {
+      await mkdir(folder, { recursive: true })
+      await writeFile(join(folder, filename + '.jsonl'), data.map((item) => JSON.stringify(item)).join('\n') + '\n{"partial":')
+    }
+    await log(claude, id, [
+      { type: 'user', sessionId: id, cwd, isMeta: true, message: { role: 'user', content: 'private setup' } },
+      { type: 'user', sessionId: id, cwd, message: { role: 'user', content: 'private prompt' } },
+      { type: 'assistant', cwd, message: { role: 'assistant', content: 'private'.repeat(40000) } },
+      { type: 'custom-title', sessionId: id, customTitle: 'Подбор домена' },
+    ])
+    await log(claude, second, [{ type: 'user', cwd: outside, message: { role: 'user', content: 'private' } }])
+    const claudeResult = await list('claude')
+    assert.deepEqual(claudeResult, [{ id, cwd, title: 'Подбор домена', updated: claudeResult[0].updated }])
+    assert.ok(claudeResult[0].updated > 0)
+    await log(pi, 'date_' + second, [
+      { type: 'session', id: second, cwd: older },
+      { type: 'message', message: { role: 'user', content: [
+        { type: 'image', data: 'private' }, { type: 'text', text: 'Search for Pi' },
+      ] } },
+      { type: 'message', message: { role: 'assistant', content: 'private answer' } },
+    ])
+    const piResult = await list('pi')
+    assert.deepEqual(piResult, [{ id: second, cwd: older, title: 'Search for Pi', updated: piResult[0].updated }])
+    await log(pi, 'date_' + id, [
+      { type: 'session', id, cwd: older },
+      { type: 'message', message: { role: 'user', content: [{ type: 'image', data: 'private'.repeat(40000) }] } },
+    ])
+    const untitled = (await list('pi')).find((session) => session.id === id)
+    assert.equal(untitled?.title, '')
+    assert.equal(untitled.cwd, older)
+    await writeFile(history, JSON.stringify([
+      { id: 'ses_outside', directory: outside, updated: 5, title: 'private' },
+      { id: 'ses_righthand', directory: cwd, updated: 3, title: 'Saved theme' },
+    ]))
+    assert.deepEqual(await list('opencode'), [{ id: 'ses_righthand', cwd, updated: 3, title: 'Saved theme' }])
+    assert.doesNotMatch(errors, /private/)
+  })
 })

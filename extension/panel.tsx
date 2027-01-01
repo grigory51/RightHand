@@ -37,9 +37,10 @@ import { setBrowserLanguage, t } from './i18n.js'
 import { HostSetup } from './components/HostSetup/HostSetup.js'
 import { InstallCommand } from './components/InstallCommand/InstallCommand.js'
 import { ResumeHostUpdate } from './components/ResumeHostUpdate/ResumeHostUpdate.js'
+import { SessionPicker } from './components/SessionPicker/SessionPicker.js'
 import { WebMcpBadge } from './components/WebMcpBadge/WebMcpBadge.js'
 import { StylePanel } from './components/StylePanel/StylePanel.js'
-import { agents as catalog, agentNames, type Agent } from '../protocol.js'
+import { agents as catalog, agentNames, type Agent, type SessionSummary } from '../protocol.js'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
 import '@gravity-ui/uikit/styles/styles.css'
@@ -92,7 +93,9 @@ function Panel() {
   }>()
   const [agent, setAgent] = useState<Agent>()
   const [cwd, setCwd] = useState('')
-  const [resume, setResume] = useState<{ cwd: string; id: string }>()
+  const [resume, setResume] = useState<{ id: string; cwd?: string }>()
+  const [recent, setRecent] = useState<SessionSummary[] | 'error'>()
+  const [listRetry, setListRetry] = useState(0)
   const [session, setSession] = useState<Session>()
   const [dialog, setDialog] = useState<'settings' | 'stop'>()
   const [notice, setNotice] = useState<string>()
@@ -253,6 +256,43 @@ function Panel() {
     connection.current?.postMessage({ type: 'checkHostUpdate', manual })
   }, [])
 
+  const checkSessionHost = useCallback((manual: boolean) => {
+    connection.current?.postMessage({ type: 'checkHostUpdate', manual, feature: 'sessionList' })
+  }, [])
+
+  const listAgent = resume && !session && !disconnected && agent && hostInfo?.sessionList && agents?.includes(agent)
+    ? agent : undefined
+  useLayoutEffect(() => {
+    setRecent(undefined)
+    if (!listAgent) return
+    const port = connection.current
+    if (!port) {
+      setRecent('error')
+      return
+    }
+    const requestId = crypto.randomUUID()
+    let active = true
+    const timer = setTimeout(() => {
+      close()
+      setRecent('error')
+    }, 12000)
+    function receive(message: View) {
+      if (message.type !== 'sessions' || message.requestId !== requestId || message.agent !== listAgent) return
+      close(false)
+      setRecent('sessions' in message ? message.sessions : 'error')
+    }
+    function close(cancel = true) {
+      if (!active) return
+      active = false
+      clearTimeout(timer)
+      port?.onMessage.removeListener(receive)
+      if (cancel && port && connection.current === port) port.postMessage({ type: 'cancelSessionList', requestId })
+    }
+    port.onMessage.addListener(receive)
+    port.postMessage({ type: 'listSessions', agent: listAgent, requestId })
+    return close
+  }, [listAgent, listRetry])
+
   const checkInstallation = useCallback((manual: boolean) => {
     if (manual) setInstallCheck('pending')
     connection.current?.postMessage({ type: 'retry' })
@@ -280,12 +320,13 @@ function Panel() {
     else setDialog(undefined)
   }
   const settingsOpen = !permission && dialog === 'settings'
-  function resumeDefaults(selected: Agent) {
-    // Codex can offer every workspace and return to the selected session's own folder.
-    return { id: '', cwd: selected === 'codex' ? '' : view?.sessionFolders[selected] ?? '' }
-  }
-  const missingTarget = !!resume && agent === 'opencode' && !resume.cwd.trim() && !resume.id.trim()
   const lastFolder = agent && view?.sessionFolders[agent]
+  const resumeId = resume?.id.trim()
+  const selectedSession = Array.isArray(recent) ? recent.find(({ id }) => id === resumeId) : undefined
+  // Resolve pasted IDs even when the list arrives later. An explicit folder always wins.
+  const resumeFolder = resume?.cwd ?? selectedSession?.cwd ?? (agent === 'codex' ? '' : lastFolder ?? '')
+  const missingTarget = !!resume && agent === 'opencode' && !resumeFolder.trim() && !resumeId
+  const resolvingFolder = !!(listAgent && resumeId && resume?.cwd === undefined && !recent)
   function setting(key: Setting) {
     if (!view) return
     const confirmation = key === 'click' || key === 'web_call'
@@ -456,11 +497,11 @@ function Panel() {
             <form
               onSubmit={(event) => {
                 event.preventDefault()
-                if (starting || missingTarget || !agents.includes(agent) || (resume && !hostInfo.resume)) return
+                if (starting || missingTarget || resolvingFolder || !agents.includes(agent) || (resume && !hostInfo.resume)) return
                 setStarting(true)
                 setNotice(undefined)
                 send(resume
-                  ? { type: 'resume', agent, cwd: resume.cwd.trim(), id: resume.id.trim() || undefined }
+                  ? { type: 'resume', agent, cwd: resumeFolder.trim(), id: resumeId || undefined }
                   : { type: 'start', agent, cwd: cwd.trim() })
               }}
             >
@@ -478,7 +519,7 @@ function Panel() {
                   onUpdate={(mode) => {
                     setNotice(undefined)
                     setInstallCheck(undefined)
-                    setResume(mode === 'resume' ? resumeDefaults(agent) : undefined)
+                    setResume(mode === 'resume' ? { id: '' } : undefined)
                   }}
                 />
                 <Flex direction="column" gap="spacing-2">
@@ -508,7 +549,7 @@ function Panel() {
                       setInstallCheck(undefined)
                       setNotice(undefined)
                       setAgent(selected)
-                      if (resume) setResume(resumeDefaults(selected))
+                      if (resume) setResume({ id: '' })
                     }}
                   />
                 </Flex>
@@ -545,24 +586,21 @@ function Panel() {
                 ) : (
                   <>
                     {resume && (
-                      <Flex direction="column" gap="spacing-2">
-                        <label htmlFor="resume-id">
-                          <Text variant="subheader-2">{t('sessionId')}</Text>
-                        </label>
-                        <TextInput
-                          id="resume-id" size="xl" autoComplete="off" hasClear
-                          value={resume.id} disabled={starting}
-                          onUpdate={(id) => setResume({ ...resume, id })}
-                          placeholder={agent === 'opencode' ? 'ses_…' : t('resumePicker')}
-                        />
-                      </Flex>
+                      <SessionPicker key={agent} agent={agent} value={resume.id} disabled={starting}
+                        supported={!!hostInfo.sessionList} hostUpdate={view?.hostUpdate}
+                        results={recent} selected={selectedSession} onRetry={() => setListRetry(listRetry + 1)}
+                        onCheckHost={checkSessionHost} onChange={(id, picked) => {
+                          setNotice(undefined)
+                          setResume(picked ? { id } : { ...resume, id })
+                        }}
+                      />
                     )}
                     <Flex direction="column" gap="spacing-2">
                       <Flex alignItems="center" justifyContent="space-between" gap="spacing-1" wrap>
                         <label htmlFor="cwd">
                           <Text variant="subheader-2">{t(resume ? 'resumeFolder' : 'cwd')}</Text>
                         </label>
-                        {resume && lastFolder && resume.cwd !== lastFolder && (
+                        {resume && lastFolder && resumeFolder !== lastFolder && (
                           <Button type="button" size="xs" view="flat-action" title={lastFolder}
                             disabled={starting}
                             onClick={() => setResume({ ...resume, cwd: lastFolder })}
@@ -574,7 +612,7 @@ function Panel() {
                       <TextInput
                         id="cwd"
                         size="xl"
-                        value={resume ? resume.cwd : cwd}
+                        value={resume ? resumeFolder : cwd}
                         onUpdate={(value) => resume ? setResume({ ...resume, cwd: value }) : setCwd(value)}
                         disabled={starting}
                         placeholder={t(!resume ? 'tempFolder' : agent === 'codex' ? 'allFolders' : 'optionalFolder')}
@@ -586,9 +624,9 @@ function Panel() {
                           </span>
                         }
                       />
-                      <Text color="secondary">
+                      {!resumeId && <Text color="secondary">
                         {t(!resume ? 'cwdHint' : missingTarget ? 'openCodeTarget' : `resumeHint_${agent}`)}
-                      </Text>
+                      </Text>}
                     </Flex>
                     <Button
                       id={resume ? 'resume' : 'start'}
@@ -596,11 +634,11 @@ function Panel() {
                       view="action"
                       size="xl"
                       width="max"
-                      disabled={missingTarget}
+                      disabled={missingTarget || resolvingFolder}
                       loading={starting}
                     >
                       {!resume ? t('startAgent', { agent: catalog[agent].label })
-                        : resume.id.trim() ? t('resume')
+                        : resumeId ? t('resume')
                         : t(agent === 'opencode' ? 'resumeLatest' : 'chooseSession')}
                       <Icon data={ArrowRight} />
                     </Button>
